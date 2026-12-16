@@ -311,7 +311,7 @@ async function tick() {
     const qpos = ["above", "below"].includes(P.get("queue")) ? P.get("queue") : (o.queue_position || "below");
     const art = c && o.show_cover !== false && c.cover && !ART_BAD.has(c.cover) ? c.cover : "";
     $("wrap").className = "t-" + theme + (c && c.paused ? " paused" : "") + (qpos === "above" ? " q-above" : "") + (art ? " has-art" : "");
-    if (art && $("art").dataset.src !== art) { $("art").dataset.src = art; $("art").src = art; $("wrap").style.setProperty("--art", `url("${art.replace(/"/g, "%22")}")`); }
+    if (art && $("art").dataset.src !== art) { $("art").dataset.src = art; const proxied = "/api/cover?u=" + encodeURIComponent(art); $("art").src = proxied; $("wrap").style.setProperty("--art", `url("${proxied}")`); }
     const root = document.documentElement.style;
     root.setProperty("--accent", pal.accent); root.setProperty("--bg", pal.background);
     root.setProperty("--fg", pal.text_color); root.setProperty("--fs", o.font_size + "px");

@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Text.Json.Nodes;
@@ -10,7 +10,7 @@ public sealed record EventType(string Key, string Title, string[] Vars, string T
 public static class Config
 {
     public const string AppName = "Beg1nnnerOS";
-    public const string Version = "2.7.3";
+    public const string Version = "2.7.4";
     /// <summary>Адрес «Поблагодарить разработчика» — единственное место; панель получает его в /state.</summary>
     public const string SupportUrl = "https://www.donationalerts.com/r/beginner24";
     public const string RedirectUri = "http://localhost:4343/callback";
@@ -153,6 +153,8 @@ public static class Config
         "order_sound": true, "order_sound_style": "bell", "order_sound_volume": 50, "chat_errors": true,
         "normalize": true, "normalize_target": -14, "output": "app",
         "fallback_enabled": false, "fallback_url": "", "fallback_shuffle": true, "fallback_interrupt": true, "fallback_liked": true,
+        "yandex_fallback_enabled": false, "yandex_fallback_url": "", "play_mode": "auto",
+        "donation_music_enabled": false, "donation_music_min": 100,
         "restore_queue": true, "restore_hours": 12, "yandex_fallback": true, "crossfade": 4,
         "repeat_minutes": 30, "refund_early_skip": true, "cache_mb": 2048
       },

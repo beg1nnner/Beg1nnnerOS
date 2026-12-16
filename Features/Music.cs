@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -332,7 +332,23 @@ public sealed class Music
         {
             await _wake.Task;
             _wake = new TaskCompletionSource<bool>();
-            if (Current == null && Queue.Count > 0) await PlayNext();
+            if (Current == null && Queue.Count > 0 &&
+                (Cfg.Str("play_mode", "auto") != "manual" || _manualStartRequested))
+            {
+                _manualStartRequested = false;
+                await PlayNext();
+            }
+            else if (Current == null && Queue.Count == 0 && _suspendedFallback != null)
+            {
+                // Заказанная очередь закончилась — возвращаем тот же резервный трек с сохранённой позиции.
+                var resume = _suspendedFallback;
+                _suspendedFallback = null;
+                if (FallbackOn)
+                {
+                    Queue.Insert(0, resume);
+                    await PlayNext();
+                }
+            }
             else if (Current == null && Queue.Count == 0 && FallbackOn) await PlayFallback();
         }
     }
@@ -662,47 +678,71 @@ public sealed class Music
 
     // ---------- резервный плейлист ----------
     private List<Track> _fbList = new();
-    private string _fbUrl = "";
-    private DateTime _fbLoaded = DateTime.MinValue, _fbPauseUntil = DateTime.MinValue;
+    private List<Track> _ymFbList = new();
+    private string _fbUrl = "", _ymFbUrl = "";
+    private bool _manualStartRequested;
+    // Резервный трек временно приостанавливается на время заказанной очереди.
+    // После её завершения он возобновляется с сохранённой позиции.
+    private Track _suspendedFallback;
+    private DateTime _fbLoaded = DateTime.MinValue, _ymFbLoaded = DateTime.MinValue, _fbPauseUntil = DateTime.MinValue;
     private readonly List<string> _fbOrder = new();
     private readonly HashSet<string> _fbBad = new();
     private int _fbFails;
     public string FallbackStatus { get; private set; } = "выключен";
 
-    private bool FallbackOn => Cfg.Bool("fallback_enabled") && (Cfg.Str("fallback_url").Trim() != "" || LikedInFallback);
+    private bool FallbackOn =>
+        (Cfg.Bool("fallback_enabled") && Cfg.Str("fallback_url").Trim() != "") ||
+        (Cfg.Bool("yandex_fallback_enabled") && Cfg.Str("yandex_fallback_url").Trim() != "") ||
+        (Cfg.Bool("fallback_enabled") && LikedInFallback);
 
-    /// <summary>Загружает список треков плейлиста (YouTube) — раз в 6 часов или при смене ссылки.</summary>
+    /// <summary>Загружает резервные плейлисты YouTube и Яндекс Музыки независимо друг от друга.</summary>
     public async Task<int> LoadFallback(bool force = false)
     {
-        var url = Cfg.Str("fallback_url").Trim();
-        if (url == "")
+        var ytUrl = Cfg.Str("fallback_url").Trim();
+        var ymUrl = Cfg.Str("yandex_fallback_url").Trim();
+        var errors = new List<string>();
+        if (force || ytUrl != _fbUrl || (ytUrl != "" && (_fbList.Count == 0 || DateTime.UtcNow - _fbLoaded >= TimeSpan.FromHours(6))))
         {
-            // только понравившиеся треки, без плейлиста YouTube
-            _fbList = new(); _fbUrl = "";
-            FallbackStatus = LikedInFallback ? $"{LikedItems.Count} понравившихся" : "ссылка не указана";
-            return LikedInFallback ? LikedItems.Count : 0;
+            _fbList = new();
+            _fbUrl = ytUrl;
+            if (ytUrl != "" && Cfg.Bool("fallback_enabled"))
+            {
+                try
+                {
+                    var list = await _hub.YtDlp.Playlist(ytUrl);
+                    var maxSec = Cfg.Int("max_duration_min", 8) * 60;
+                    _fbList = list.Where(t => t.Duration <= 0 || t.Duration <= Math.Max(maxSec, 900)).ToList();
+                    _fbLoaded = DateTime.UtcNow;
+                }
+                catch (Exception e) { errors.Add("YouTube: " + Reason(e)); }
+            }
         }
-        if (!force && url == _fbUrl && _fbList.Count > 0 && DateTime.UtcNow - _fbLoaded < TimeSpan.FromHours(6)) return _fbList.Count;
-        FallbackStatus = "загружаю плейлист…";
-        try
+        if (force || ymUrl != _ymFbUrl || (ymUrl != "" && (_ymFbList.Count == 0 || DateTime.UtcNow - _ymFbLoaded >= TimeSpan.FromHours(6))))
         {
-            var list = await _hub.YtDlp.Playlist(url);
-            var maxSec = Cfg.Int("max_duration_min", 8) * 60;
-            _fbList = list.Where(t => t.Duration <= 0 || t.Duration <= Math.Max(maxSec, 900)).ToList();
-            _fbUrl = url;
-            _fbLoaded = DateTime.UtcNow;
-            _fbOrder.Clear();
-            FallbackStatus = (_fbList.Count > 0 ? $"{_fbList.Count} треков" : "в плейлисте нет треков")
-                + (LikedInFallback ? $" + {LikedItems.Count} понравившихся" : "");
-            _hub.Log.Add("music", $"Резервный плейлист: {FallbackStatus}");
-            return _fbList.Count;
+            _ymFbList = new();
+            _ymFbUrl = ymUrl;
+            if (ymUrl != "" && Cfg.Bool("yandex_fallback_enabled"))
+            {
+                try
+                {
+                    var list = await _hub.Yandex.Playlist(ymUrl);
+                    _ymFbList = list.Select(y => new Track
+                    {
+                        Vid = "ym:" + y.Id, Title = y.Title, PageUrl = y.Url, Duration = y.Duration,
+                        Source = "yandex", Artist = y.Artists, Cover = y.Cover,
+                    }).ToList();
+                    _ymFbLoaded = DateTime.UtcNow;
+                }
+                catch (Exception e) { _ymFbLoaded = DateTime.UtcNow; errors.Add("Яндекс Музыка: " + Reason(e)); }
+            }
         }
-        catch (Exception e)
-        {
-            FallbackStatus = "не удалось загрузить: " + Reason(e);
-            _hub.Log.Error("Резервный плейлист: " + FallbackStatus);
-            throw;
-        }
+        _fbOrder.Clear();
+        var count = _fbList.Count + _ymFbList.Count;
+        FallbackStatus = count > 0 ? $"{count} треков (YouTube: {_fbList.Count}, Яндекс: {_ymFbList.Count})"
+            : LikedInFallback ? $"{LikedItems.Count} понравившихся" : "ссылки не указаны или плейлисты пусты";
+        if (errors.Count > 0) FallbackStatus += " · " + string.Join("; ", errors);
+        _hub.Log.Add(count > 0 ? "music" : "skip", "Резервные плейлисты: " + FallbackStatus);
+        return count;
     }
 
     /// <summary>Ближайшие треки резервного плейлиста (для панели).</summary>
@@ -719,6 +759,7 @@ public sealed class Music
     {
         var pool = new Dictionary<string, Track>();
         foreach (var t in _fbList) pool.TryAdd(t.Vid, t);
+        foreach (var t in _ymFbList) pool.TryAdd(t.Vid, t);
         if (LikedInFallback)
             foreach (var x in LikedItems)
                 pool.TryAdd(x.Str("vid"), new Track
@@ -798,7 +839,8 @@ public sealed class Music
             if (Current?.Fallback == true) Skip("резервный плейлист выключен", SkipBy.System);
             return;
         }
-        if (Cfg.Str("fallback_url").Trim() != _fbUrl) { _fbList = new(); _fbOrder.Clear(); _fbBad.Clear(); }
+        if (Cfg.Str("fallback_url").Trim() != _fbUrl || Cfg.Str("yandex_fallback_url").Trim() != _ymFbUrl)
+        { _fbList = new(); _ymFbList = new(); _fbLoaded = DateTime.MinValue; _ymFbLoaded = DateTime.MinValue; _fbOrder.Clear(); _fbBad.Clear(); }
         _fbPauseUntil = DateTime.MinValue;
         Wake();
     }
@@ -1293,6 +1335,7 @@ public sealed class Music
             {
                 var cf = CrossfadeSec;
                 var cur = Current;
+                if (Cfg.Str("play_mode", "auto") == "manual" && !_manualStartRequested) continue;
                 // баллы за заказ списываются, когда трек отыграл первые 30 секунд
                 if (cur is { Pay: "pending" } && !Loading && Position >= PaySeconds) ConfirmPay(cur);
                 if (cf <= 0 || cur == null || Loading || IsPaused) continue;
@@ -1334,19 +1377,29 @@ public sealed class Music
     }
 
     /// <summary>
-    /// Пришёл заказ, а играет резервный трек: фон продолжает звучать, пока заказ не скачан, затем плавный переход.
-    /// Не готов за 20 секунд — фон останавливается, как раньше. Загрузка не удалась — фон просто играет дальше.
+    /// Пришёл заказ во время резервного трека: сохраняем его позицию и останавливаем вывод.
+    /// После всей заказанной очереди этот же трек будет продолжен с сохранённого места.
     /// </summary>
-    private async Task InterruptFallbackWhenReady(Track order, Track fb)
+    private void SuspendFallbackForOrders()
     {
-        var dl = GetAudio(order);
-        var ready = await Task.WhenAny(dl, Task.Delay(TimeSpan.FromSeconds(20))) == dl;
-        if (Current != fb || Queue.Count == 0 || Queue[0].Fallback) return;   // фон уже закончился или заказ убрали
-        if (ready && !dl.IsCompletedSuccessfully) return;
-        if (!ready) { Skip("заказ не скачался за 20 секунд", SkipBy.System); return; }
-        _xfadeGen = _obsActive ? _obsGen : Player.Gen;
-        _hub.Log.Add("music", $"Резервный трек уступает заказу: {Queue[0].Title}");
-        HandOff(CrossfadeSec > 0 ? CrossfadeSec : 0.6);
+        var fb = Current;
+        if (fb?.Fallback != true) return;
+
+        fb.ResumeAt = Math.Max(0, Position);
+        _suspendedFallback = fb;
+        if (_obsActive)
+        {
+            // OBS увидит active=false при следующем опросе; текущая позиция уже сохранена.
+            _obsActive = false;
+            _obsPaused = false;
+        }
+        else
+        {
+            // Stop не вызывает OnEnd, поэтому заказанная очередь не будет затронута.
+            Player.Stop();
+        }
+        Current = null;
+        _hub.Log.Add("music", $"Резервный трек поставлен на паузу на {fb.ResumeAt:0} с: {fb.Title}");
     }
 
     /// <summary>Опрос от OBS-страницы: она сообщает позицию/окончание/ошибку и получает, что играть.</summary>
@@ -1453,6 +1506,15 @@ public sealed class Music
     }
 
     /// <summary>Поставить на паузу или снять с неё. Возвращает новое состояние паузы.</summary>
+    /// <summary>Ручной запуск очереди в режиме «по кнопке».</summary>
+    public void StartQueued()
+    {
+        if (Queue.Count == 0) return;
+        _manualStartRequested = true;
+        if (Current?.Fallback == true) SuspendFallbackForOrders();
+        Wake();
+    }
+
     public bool SetPaused(bool paused)
     {
         if (IsPaused != paused) TogglePause();
@@ -1810,7 +1872,7 @@ public sealed class Music
 
     public async Task<(bool Ok, string Text, Track Track)> Request(string query, string name, string login,
         int priority = 0, bool manual = false, (string, string, int)? redemption = null,
-        Task<int> priorityTask = null, OrderTiming timing = null)
+        Task<int> priorityTask = null, OrderTiming timing = null, bool preserveCurrent = false)
     {
         if (string.IsNullOrWhiteSpace(query)) return (false, "пустой заказ: укажите ссылку или название", null);
         if (!manual)
@@ -1848,21 +1910,35 @@ public sealed class Music
         track.Pay = redemption != null ? "pending" : "";   // баллы спишутся, когда трек заиграет
         track.Timing = tm;
         track.Job = r.Job;
-        tm.Immediate = (Current == null || Current.Fallback) && !Queue.Any(q => !q.Fallback);
+        tm.Immediate = (Current == null || (!preserveCurrent && Current.Fallback)) && !Queue.Any(q => !q.Fallback);
         Queue.RemoveAll(q => q.Fallback);   // заранее выбранный резервный трек уступает заказу
-        var idx = Queue.FindIndex(x => x.Priority < priority);
+        var idx = priority == int.MaxValue
+            ? Queue.FindLastIndex(x => x.Priority >= priority) + 1
+            : Queue.FindIndex(x => x.Priority < priority);
         if (idx < 0) idx = Queue.Count;
         Queue.Insert(idx, track);
         if (r.Job != null) _downloads[track.Vid] = FromJob(track, r.Job);
         r.Release();
         RememberQuery(r.QueryKey, track.Vid.StartsWith("ym:") ? "" : track.Vid);
-        // заказ важнее резервного плейлиста: фон доигрывает, пока заказ не скачан, затем плавный переход
-        if (Current?.Fallback == true && Cfg.Bool("fallback_interrupt", true) && idx == 0)
-            _ = InterruptFallbackWhenReady(track, Current);
+        // Заказ прерывает резервный фон без потери позиции: очередь играет первой,
+        // затем резервный трек продолжается с того же места.
+        if (Current?.Fallback == true && Cfg.Bool("fallback_interrupt", true) && idx == 0 &&
+            Cfg.Str("play_mode", "auto") != "manual")
+            SuspendFallbackForOrders();
         Wake();
         Prefetch();
         if (!manual) PlayChime();
         return (true, $"«{track.Title}» добавлен в очередь (позиция {idx + 1})", track);
+    }
+
+    /// <summary>Музыкальный заказ за донат: следующий после текущего трека, перед обычной очередью.</summary>
+    public async Task<(bool Ok, string Text, Track Track)> RequestDonation(string query, string name)
+    {
+        var login = (name ?? "viewer").Trim().TrimStart('@').ToLowerInvariant();
+        var result = await Request(query, name, login, priority: int.MaxValue, manual: false, preserveCurrent: true);
+        if (result.Ok)
+            _hub.Log.Add("music", $"Донат-заказ от {name}: «{result.Track.Title}» добавлен следующим в очередь");
+        return result;
     }
 
     // ---------- проверка скорости заказа ----------

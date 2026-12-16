@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -304,5 +304,27 @@ public sealed class DonationAlerts
         _hub.Wheel.OnDonation(name, amount);   // колесо фортуны за донат от заданной суммы
         // колесо зрителей: донат с названием варианта добавляет баллы по курсу (если включено)
         _hub.ViewerWheel.OnDonation(name, amount, d.Str("currency"), d.Str("message"));
+
+        // Музыкальный заказ: текст доната трактуется как название/ссылка на трек.
+        var musicQuery = d.Str("message").Trim();
+        var minMusicDonation = Math.Max(0, _hub.S.Num("music.donation_music_min", 100));
+        if (_hub.S.Bool("music.donation_music_enabled") && musicQuery != "" && amount >= minMusicDonation)
+            _ = AddDonationTrack(name, musicQuery, amount, d.Str("currency"));
+    }
+
+    private async Task AddDonationTrack(string name, string query, double amount, string currency)
+    {
+        try
+        {
+            var result = await _hub.Music.RequestDonation(query, name);
+            if (!result.Ok)
+                _hub.Log.Add("skip", $"Музыкальный заказ за донат от {name} не принят: {result.Text}");
+            else
+                _hub.Log.Add("music", $"Заказ за донат {amount} {currency}: {result.Track.Title}");
+        }
+        catch (Exception e)
+        {
+            _hub.Log.Add("skip", $"Ошибка музыкального заказа за донат от {name}: {e.Message}");
+        }
     }
 }

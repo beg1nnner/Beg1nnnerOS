@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
@@ -711,6 +711,8 @@ public sealed partial class WebServer
                     nw["normalize_target"] = Math.Max(-24, Math.Min(-8, nw.Num("normalize_target", -14)));
                     if (!Chime.Styles.ContainsKey(nw.Str("order_sound_style"))) nw["order_sound_style"] = "bell";
                     if (nw.Str("search_first") != "youtube" && nw.Str("search_first") != "yandex") throw new UserError("Неизвестный источник поиска");
+                    if (nw.Str("play_mode", "auto") is not ("auto" or "manual")) nw["play_mode"] = "auto";
+                    nw["donation_music_min"] = Math.Max(0, Math.Min(1_000_000, nw.Int("donation_music_min", 100)));
                     nw["repeat_minutes"] = Math.Max(0, Math.Min(1440, nw.Int("repeat_minutes", 30)));
                     nw["cache_mb"] = Math.Max(0, Math.Min(100_000, nw.Int("cache_mb", 2048)));
                     break;
@@ -927,6 +929,9 @@ public sealed partial class WebServer
         {
             case "pause":
                 return Ok(null, new() { ["paused"] = m.TogglePause() });
+            case "play":
+                m.StartQueued();
+                break;
             case "skip":
                 m.Skip("вручную");
                 break;

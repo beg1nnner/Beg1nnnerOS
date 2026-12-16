@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Linq;
 using System.Net.Http;
@@ -56,8 +56,19 @@ public sealed class YandexMusic
     private static string CoverUrl(string uri)
     {
         if (string.IsNullOrWhiteSpace(uri)) return "";
-        uri = uri.Replace("%%", "400x400");
+        uri = uri.Replace("%%", "400x400").Replace("%25%25", "400x400");
         return uri.StartsWith("http") ? uri : "https://" + uri.TrimStart('/');
+    }
+
+    private static string Field(JsonNode node, params string[] names)
+    {
+        foreach (var name in names)
+        {
+            var value = node?.AsObject()?.FirstOrDefault(p => string.Equals(p.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
+            var text = J.AsStr(value);
+            if (!string.IsNullOrWhiteSpace(text)) return text;
+        }
+        return "";
     }
 
     private static YandexTrack Info(JsonNode t)
@@ -65,8 +76,17 @@ public sealed class YandexMusic
         var artists = string.Join(", ", (t["artists"] as JsonArray ?? new JsonArray()).Select(a => a.Str("name")).Where(n => n != ""));
         var title = artists != "" ? $"{artists} — {t.Str("title")}" : t.Str("title");
         var id = t.Str("id");
+
+        // В ответах API обложка часто отсутствует в объекте трека и находится в albums[0].coverUri.
+        var album = (t["albums"] as JsonArray)?.FirstOrDefault();
+        var cover = Field(t, "coverUri", "cover_uri", "ogImage", "og_image");
+        if (cover == "") cover = Field(album, "coverUri", "cover_uri", "ogImage", "og_image");
+        if (cover == "") cover = Field(album?["cover"], "uri", "itemsUri", "items_uri");
+        if (cover == "") cover = Field(t["cover"], "uri", "itemsUri", "items_uri");
+        if (cover == "") cover = Field(album, "ogImage", "og_image", "image");
+
         return new YandexTrack(id, title, (int)(t.Num("durationMs") / 1000), $"https://music.yandex.ru/track/{id}",
-            t.Bool("available", true), artists, CoverUrl(t.Str("coverUri", t.Str("ogImage"))));
+            t.Bool("available", true), artists, CoverUrl(cover));
     }
 
     public async Task<YandexTrack> Track(string id)
@@ -76,6 +96,80 @@ public sealed class YandexMusic
         var first = (res as JsonArray)?.FirstOrDefault();
         if (first == null) throw new YandexException("трек не найден");
         return Info(first);
+    }
+
+    /// <summary>
+    /// Загружает публичный плейлист по старой ссылке /users/{owner}/playlists/{kind}
+    /// или по новой общей ссылке /playlists/{uuid}, включая плейлисты lk.*.
+    /// </summary>
+    public async Task<List<YandexTrack>> Playlist(string url)
+    {
+        var input = (url ?? "").Trim();
+        var oldLink = Regex.Match(input,
+            @"music\.yandex\.(?:ru|com|by|kz|uz)/users/([^/?#]+)/playlists/(\d+)",
+            RegexOptions.IgnoreCase);
+        var sharedLink = Regex.Match(input,
+            @"music\.yandex\.(?:ru|com|by|kz|uz)/playlists/([A-Za-z0-9._-]+)",
+            RegexOptions.IgnoreCase);
+
+        JsonNode res;
+        if (oldLink.Success)
+        {
+            var owner = Uri.EscapeDataString(Uri.UnescapeDataString(oldLink.Groups[1].Value));
+            var kind = oldLink.Groups[2].Value;
+            res = await Request(HttpMethod.Get, $"/users/{owner}/playlists/{kind}");
+        }
+        else if (sharedLink.Success)
+        {
+            // Новый формат Яндекса использует UUID, а у «Мне нравится» он начинается с lk.
+            // Этот endpoint возвращает тот же объект плейлиста с массивом tracks.
+            var uuid = Uri.EscapeDataString(sharedLink.Groups[1].Value);
+            res = await Request(HttpMethod.Get, $"/playlist/{uuid}?resumeStream=false&richTracks=true");
+        }
+        else
+        {
+            throw new YandexException("укажите ссылку Яндекс Музыки вида /playlists/lk.… или /users/имя/playlists/123");
+        }
+
+        var tracks = res?.At("tracks") as JsonArray ?? new JsonArray();
+        var result = new List<YandexTrack>();
+        foreach (var item in tracks)
+        {
+            // В зависимости от endpoint трек может находиться в item.track или прямо в item.
+            var track = item?["track"] ?? item;
+            if (track == null || track.Str("id") == "") continue;
+            var t = Info(track);
+            if (t.Title != "" && t.Available) result.Add(t);
+        }
+        if (result.Count == 0) throw new YandexException("в плейлисте нет доступных треков (проверьте доступность плейлиста и токен Яндекс Музыки)");
+
+        // В ответе /playlist/{uuid} часто приходят сокращённые TrackShort без albums/coverUri.
+        // Догружаем полные карточки треков через /tracks пакетами и дополняем обложки.
+        var missing = result.Where(t => t.Cover == "").Select(t => t.Id).Distinct().ToList();
+        for (var offset = 0; offset < missing.Count; offset += 50)
+        {
+            var batch = missing.Skip(offset).Take(50).ToList();
+            try
+            {
+                var full = await Request(HttpMethod.Post, "/tracks",
+                    new FormUrlEncodedContent(new Dictionary<string, string>
+                    {
+                        ["track-ids"] = string.Join(",", batch),
+                        ["with-positions"] = "False"
+                    }));
+                if (full is not JsonArray fullTracks) continue;
+                var byId = fullTracks.OfType<JsonNode>().Select(Info)
+                    .Where(t => t.Id != "" && t.Cover != "").GroupBy(t => t.Id).ToDictionary(g => g.Key, g => g.First().Cover);
+                for (var i = 0; i < result.Count; i++)
+                    if (result[i].Cover == "" && byId.TryGetValue(result[i].Id, out var cover))
+                        result[i] = result[i] with { Cover = cover };
+            }
+            catch
+            {
+                // Обложки необязательны для воспроизведения; не прерываем загрузку плейлиста.
+            }
+        }
+        return result;
     }
 
     public async Task<YandexTrack> Search(string query)
