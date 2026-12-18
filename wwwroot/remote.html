@@ -7,6 +7,7 @@
 <meta name="robots" content="noindex">
 <title>Beg1nnnerOS — пульт</title>
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <style>
   @font-face { font-family:"Geist"; src:url("/fonts/Geist.woff2") format("woff2"); font-weight:100 900; font-display:swap; }
   @font-face { font-family:"Geist Mono"; src:url("/fonts/GeistMono.woff2") format("woff2"); font-weight:100 900; font-display:swap; }
@@ -161,6 +162,7 @@ async function tick() {
   if ($("art").dataset.src !== art) { $("art").dataset.src = art; if (art) $("art").src = art; }
   $("art").hidden = !art;
   $("who").textContent = c ? (c.requester ? T("Заказ: ") + c.requester : T("Добавлен вручную")) + (c.paused ? " · " + T("пауза") : "") : "";
+  CreatorName.mark($("who"),c?.requester,c?.login);
   $("bar").style.width = c && c.duration ? Math.min(100, c.position / c.duration * 100) + "%" : "0";
   $("pos").textContent = c ? fmt(c.position) : ""; $("left").textContent = c && c.duration ? "−" + fmt(c.duration - c.position) : "";
   ["like", "pause", "skip", "block"].forEach(id => $(id).disabled = !c);
@@ -176,7 +178,7 @@ async function tick() {
   const q = m.queue.slice(0, 5);
   $("queue").innerHTML = q.length ? q.map((t, i) => `<div><span>${String(i + 1).padStart(2, "0")}</span><b data-noi18n></b><small data-noi18n></small></div>`).join("") + (m.queue.length > 5 ? `<div><span></span><small>${T("и ещё")} ${m.queue.length - 5}</small></div>` : "")
     : `<span class="muted">${T("Очередь пуста")}</span>`;
-  [...$("queue").querySelectorAll("div")].slice(0, q.length).forEach((el, i) => { el.querySelector("b").textContent = q[i].title; el.querySelector("small").textContent = q[i].requester || ""; });
+  [...$("queue").querySelectorAll("div")].slice(0, q.length).forEach((el, i) => { el.querySelector("b").textContent = q[i].title; el.querySelector("small").innerHTML = CreatorName.html(q[i].requester,q[i].login); });
 }
 function fill() { const v = $("vol"); v.style.setProperty("--p", v.value + "%"); }
 $("pause").onclick = () => act("pause");

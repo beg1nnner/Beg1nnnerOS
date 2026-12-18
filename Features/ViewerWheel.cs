@@ -107,6 +107,7 @@ public sealed class ViewerWheel
     // ---------- хранение ----------
     private void Load()
     {
+        var sanitized = false;
         foreach (var kv in _store.Data.Obj("wheels") ?? new JsonObject())
         {
             var d = kv.Value;
@@ -129,8 +130,38 @@ public sealed class ViewerWheel
             foreach (var u in d.Obj("per_user") ?? new JsonObject()) st.PerUser[u.Key] = J.AsInt(u.Value);
             foreach (var u in d.Obj("per_reward") ?? new JsonObject()) st.PerReward[u.Key] = J.AsInt(u.Value);
             foreach (var id in d.StrList("seen")) Remember(st, id);
+            sanitized |= StripDonatedContributions(st);
             _states[kv.Key] = st;
         }
+        if (sanitized)
+        {
+            Save();
+            _hub.Log.Add("system", "Колесо зрителей: старые денежные вклады исключены, изменённые раунды закрыты для проверки.");
+        }
+    }
+
+    /// <summary>Исключает старые денежные вклады, не затрагивая чистые раунды.</summary>
+    public static bool StripDonatedContributions(VState st)
+    {
+        var all = st.Sectors.Concat(st.Out).ToList();
+        var affected = false;
+        foreach (var sector in all)
+        {
+            if (sector.Contribs.RemoveAll(c => string.Equals(c.Source, "donation", StringComparison.OrdinalIgnoreCase)) == 0) continue;
+            sector.Adjust = 0;
+            affected = true;
+        }
+        if (affected)
+        {
+            // Возвращаем допустимые секторы в новый раунд без влияния прежних денежных вкладов.
+            st.Sectors = all.Where(sector => sector.Contribs.Count > 0 || sector.Points > 0).ToList();
+            st.Out.Clear();
+            foreach (var sector in st.Sectors) sector.NoAnswer = false;
+            st.Status = st.Sectors.Count > 0 || st.Pending.Count > 0 ? "closed" : "idle";
+            st.WinnerId = ""; st.Round = 0; st.StartTotal = 0; st.NextAt = 0; st.EndsAt = 0;
+            st.LastName = ""; st.LastPoints = 0; st.LastTs = 0;
+        }
+        return affected;
     }
 
     private static VSector ReadSector(JsonNode s)
@@ -579,40 +610,6 @@ public sealed class ViewerWheel
         _ = Accept(w, st, key, name, new Contrib { Name = _hub.Twitch.Streamer.Login, Login = "", Source = "manual", Points = points, Ts = ActionLog.Now, Confirmed = true });
     }
 
-    // ---------- донаты ----------
-    public void OnDonation(string name, double amount, string currency, string message)
-    {
-        foreach (var w in Wheels)
-        {
-            var o = Opt(w);
-            if (!o.Bool("donation.enabled")) continue;
-            var st = StateOf(w.Str("id"));
-            if (st.Status != "open") continue;
-            if (!string.Equals(currency, "RUB", StringComparison.OrdinalIgnoreCase))
-            { _hub.Log.Add("skip", $"Колесо зрителей: донат от {name} в {currency} — учитываются только рубли"); continue; }
-            var rate = Math.Clamp(o.Num("donation.rate", 10), 0.01, 100000);
-            var pts = (long)Math.Round(amount * rate);
-            if (pts < 1) continue;
-            var c = new Contrib { Name = name, Login = name.ToLowerInvariant(), Source = "donation", Points = pts, Ts = ActionLog.Now, Confirmed = true };
-            var msg = " " + NormKey(message) + " ";
-            if (Participants(w))
-            {
-                var hit = st.Sectors.Where(s => msg.Contains(" " + s.Key[2..] + " ")).OrderByDescending(s => s.Key.Length).FirstOrDefault();
-                var key = hit?.Key ?? "u:" + NormKey(name).Replace(" ", "");
-                _ = Accept(w, st, key, hit?.Name ?? name, c);
-            }
-            else
-            {
-                var hit = st.Sectors.Where(s => msg.Contains(" " + s.Key[2..] + " ")).OrderByDescending(s => s.Key.Length).FirstOrDefault();
-                if (hit != null) { _ = Accept(w, st, hit.Key, hit.Name, c); continue; }
-                var text = CleanText(message);
-                if (text.Length < TextMin || text.Length > TextMax || _hub.Moderation.CheckText(text) != "" || o.Bool("approval"))
-                { _hub.Log.Add("skip", $"Колесо зрителей: донат от {name} — в сообщении нет варианта с колеса"); continue; }
-                _ = Accept(w, st, "o:" + NormKey(text), text, c);
-            }
-        }
-    }
-
     // ---------- чат ----------
     public void Seen(string login)
     {
@@ -788,12 +785,6 @@ public sealed class ViewerWheel
         _hub.Events.ShowCustom("wheel", "Колесо зрителей", sec.Name, $"Победил: {sec.Name}");
         _hub.Log.Add("event", $"Колесо зрителей «{w.Str("name")}»: победил «{sec.Name}» — {chance}%, вложено {sec.Points}");
         AddHistory(w, st, sec, chance);
-        if (Participants(w) && o.Bool("giveaway"))
-        {
-            var login = sec.Key.StartsWith("u:") ? sec.Key[2..] : "";
-            var c = sec.Contribs.FirstOrDefault(x => x.Login == login);
-            _hub.Pro.Giveaway.RecordWinner(login, c?.Name ?? sec.Name, c?.UserId ?? "", w.Str("name"));
-        }
         if (removeWinner)
         {
             // разыграть следующее место: победитель уходит с колеса, остальные остаются

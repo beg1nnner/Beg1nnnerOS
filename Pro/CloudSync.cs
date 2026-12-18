@@ -23,11 +23,8 @@ public sealed class CloudSync
     private static readonly string[] Files = { "settings.json", "commands.json", "timers.json", "alerts.json" };
     private static readonly string[] TokenFiles = { "tokens.json", "bot_tokens.json" };
     /// <summary>Секретные поля настроек: в открытую часть копии не попадают.</summary>
-    private static readonly string[] SecretPaths =
-    {
-        "twitch.client_secret", "yandex.token", "donationalerts.client_secret", "donationalerts.token",
-        "donationalerts.refresh_token", "tools.translate.api_key",
-    };
+    private static readonly string[] SecretPaths = Backup.Secrets.Select(x => x.Sec + "." + x.Key)
+        .Where(x => x != "pro.cloud.password").ToArray();
 
     private readonly Hub _hub;
     public string Status = "выключено";
@@ -117,6 +114,12 @@ public sealed class CloudSync
     }
 
     // ---------- сохранение ----------
+    private static string Digest(string path)
+    {
+        using var stream = File.OpenRead(path);
+        return Convert.ToHexString(SHA256.HashData(stream));
+    }
+
     private string Hash()
     {
         using var sha = SHA256.Create();
@@ -129,7 +132,15 @@ public sealed class CloudSync
         return Convert.ToHexString(sha.ComputeHash(Encoding.UTF8.GetBytes(sb.ToString())));
     }
 
-    public object Save(bool manual)
+    public async Task<object> Save(bool manual)
+    {
+        if (Backup.Busy) throw new UserError("Копирование уже выполняется");
+        Backup.Busy = true;
+        try { return await SaveCore(manual); }
+        finally { Backup.Busy = false; }
+    }
+
+    private async Task<object> SaveCore(bool manual)
     {
         var target = FilePath();
         if (target == "") throw new UserError("Выберите папку облака", "pro.cloud.folder");
@@ -140,61 +151,89 @@ public sealed class CloudSync
         if (withSecrets && password.Length < 6)
             throw new UserError("Для копии с ключами и входами задайте пароль не короче 6 символов", "pro.cloud.password");
         Directory.CreateDirectory(Path.GetDirectoryName(target));
-        var tmp = target + ".tmp";
-        using (var fs = File.Create(tmp))
-        using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
+        if (RestoreBatch.Frozen) throw new UserError("Перезапустите программу после восстановления");
+        var tmp = target + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        var known = _hub.State.Data.Str("cloud_digest");
+        var snapshot = Backup.Snapshot(withSecrets ? Files.Concat(TokenFiles) : Files);
+        var sourceHash = Hash();
+        var settingsText = _hub.S.ToJsonString();
+        var digest = await Task.Run(() =>
         {
-            var media = new HashSet<string>();
-            foreach (var f in Files)
+            try
             {
-                var p = Path.Combine(Config.Profile, f);
-                if (!File.Exists(p)) continue;
-                var text = File.ReadAllText(p);
-                if (f == "settings.json")
+                using (var fs = File.Create(tmp))
+                using (var zip = new ZipArchive(fs, ZipArchiveMode.Create))
                 {
-                    var data = JsonNode.Parse(text);
-                    foreach (var sp in SecretPaths) if (data.At(sp) != null) data.Set(sp, "");
-                    data.Set("pro.cloud.password", "");
-                    text = data.ToJsonString(J.Pretty);
+                    var media = new HashSet<string>();
+                    foreach (var f in Files)
+                    {
+                        if (!snapshot.TryGetValue(f,out var text)) continue;
+                        if (f == "settings.json")
+                        {
+                            var data = JsonNode.Parse(text);
+                            Backup.ClearSecrets(data);
+                            text = data.ToJsonString(J.Pretty);
+                        }
+                        if (f == "alerts.json")
+                            foreach (var a in JsonNode.Parse(text)?["items"] as JsonArray ?? new JsonArray())
+                                foreach (var m in new[] { a.Str("media"), a.Str("sound") })
+                                    if (m != "") media.Add(m);
+                        using var w = new StreamWriter(zip.CreateEntry(f).Open());
+                        w.Write(text);
+                    }
+                    foreach (var m in media)
+                    {
+                        var p = Path.Combine(Config.MediaDir, m);
+                        if (File.Exists(p)) zip.CreateEntryFromFile(p, "media/" + m);
+                    }
+                    if (withSecrets)
+                    {
+                        var secrets = new JsonObject();
+                        var snapshotSettings = JsonNode.Parse(settingsText);
+                        var settings = new JsonObject();
+                        foreach (var sp in SecretPaths) settings[sp] = snapshotSettings.Str(sp);
+                        settings["donationalerts.expires_at"] = snapshotSettings.Num("donationalerts.expires_at");
+                        secrets["settings"] = settings;
+                        foreach (var f in TokenFiles)
+                        {
+                            if (snapshot.TryGetValue(f,out var secret)) secrets[f] = ProfileSecrets.Portable(f,secret);
+                        }
+                        var enc = Encrypt(Encoding.UTF8.GetBytes(secrets.ToJsonString()), password);
+                        using var s = zip.CreateEntry("secrets.bin").Open();
+                        s.Write(enc, 0, enc.Length);
+                    }
+                    var manifest = new JsonObject
+                    {
+                        ["app"] = Config.AppName, ["version"] = Config.Version, ["profile"] = ProfileTitle,
+                        ["machine"] = Environment.MachineName, ["ts"] = ActionLog.Now, ["secrets"] = withSecrets,
+                    };
+                    using var mw = new StreamWriter(zip.CreateEntry("manifest.json").Open());
+                    mw.Write(manifest.ToJsonString(J.Pretty));
                 }
-                if (f == "alerts.json")
-                    foreach (var a in JsonNode.Parse(text)?["items"] as JsonArray ?? new JsonArray())
-                        foreach (var m in new[] { a.Str("media"), a.Str("sound") })
-                            if (m != "") media.Add(m);
-                using var w = new StreamWriter(zip.CreateEntry(f).Open());
-                w.Write(text);
+                return Digest(tmp);
             }
-            foreach (var m in media)
+            catch { File.Delete(tmp); throw; }
+        });
+        // Keep the exact displaced file even if a sync client races the final check.
+        if (File.Exists(target))
+        {
+            var other = await Task.Run(()=>Digest(target));
+            if (!manual && other != known)
             {
-                var p = Path.Combine(Config.MediaDir, m);
-                if (File.Exists(p)) zip.CreateEntryFromFile(p, "media/" + m);
+                var conflict = target + ".local-" + digest;
+                File.Move(tmp, conflict, true);
+                Status = "Конфликт копий. Локальная версия сохранена отдельно. Выберите восстановление или ручное сохранение.";
+                _hub.Log.Error(Status);
+                _lastHash = sourceHash;
+                return new { path = conflict, conflict = true };
             }
-            if (withSecrets)
-            {
-                var secrets = new JsonObject();
-                var settings = new JsonObject();
-                foreach (var sp in SecretPaths) settings[sp] = _hub.S.Str(sp);
-                settings["donationalerts.expires_at"] = _hub.S.Num("donationalerts.expires_at");
-                secrets["settings"] = settings;
-                foreach (var f in TokenFiles)
-                {
-                    var p = Path.Combine(Config.Profile, f);
-                    if (File.Exists(p)) secrets[f] = File.ReadAllText(p);
-                }
-                var enc = Encrypt(Encoding.UTF8.GetBytes(secrets.ToJsonString()), password);
-                using var s = zip.CreateEntry("secrets.bin").Open();
-                s.Write(enc, 0, enc.Length);
-            }
-            var manifest = new JsonObject
-            {
-                ["app"] = Config.AppName, ["version"] = Config.Version, ["profile"] = ProfileTitle,
-                ["machine"] = Environment.MachineName, ["ts"] = ActionLog.Now, ["secrets"] = withSecrets,
-            };
-            using var mw = new StreamWriter(zip.CreateEntry("manifest.json").Open());
-            mw.Write(manifest.ToJsonString(J.Pretty));
+            var displaced = target + ".previous-" + Guid.NewGuid().ToString("N");
+            File.Replace(tmp, target, displaced);
+            if (await Task.Run(()=>Digest(displaced)) == known) File.Delete(displaced);
         }
-        File.Move(tmp, target, true);
-        _lastHash = Hash();
+        else File.Move(tmp, target);
+        _hub.State.Data["cloud_digest"] = digest;
+        _lastHash = sourceHash;
         _hub.State.Data["cloud_saved"] = ActionLog.Now;
         _hub.State.Save();
         Status = $"сохранено {DateTime.Now:dd.MM HH:mm}";
@@ -227,57 +266,65 @@ public sealed class CloudSync
         catch (Exception e) { return new { exists = true, path, error = e.Message }; }
     }
 
-    public object Restore(string password)
+    public async Task<object> Restore(string password)
     {
         var path = FilePath();
         if (path == "" || !File.Exists(path)) throw new UserError("Копия в папке облака не найдена");
-        Backup.Create("before-cloud");
-        var keepCloud = _hub.S["pro"]?["cloud"]?.DeepClone();
+        var local = _hub.S.ToJsonString();
         var secretsRestored = false;
         double ts = 0;
-        using (var zip = ZipFile.OpenRead(path))
+        string restoredDigest = "";
+        await Backup.RestoreAsync("before-cloud",batch =>
         {
-            JsonObject secrets = null;
-            var sb = zip.GetEntry("secrets.bin");
-            if (sb != null && (password ?? "") != "")
+            var current = JsonNode.Parse(local);
+            var keepCloud = current["pro"]?["cloud"]?.DeepClone();
+            restoredDigest = Digest(path);
+            using (var zip = ZipFile.OpenRead(path))
             {
-                using var ms = new MemoryStream();
-                using (var s = sb.Open()) s.CopyTo(ms);
-                secrets = JsonNode.Parse(Encoding.UTF8.GetString(Decrypt(ms.ToArray(), password))) as JsonObject;
-            }
-            foreach (var e in zip.Entries)
-            {
-                if (Files.Contains(e.FullName))
+                JsonObject secrets = null;
+                var sb = zip.GetEntry("secrets.bin");
+                if (sb != null && (password ?? "") != "")
                 {
-                    using var r = new StreamReader(e.Open());
-                    var text = r.ReadToEnd();
-                    if (e.FullName == "settings.json")
+                    using var ms = new MemoryStream();
+                    using (var s = sb.Open()) s.CopyTo(ms);
+                    secrets = JsonNode.Parse(Encoding.UTF8.GetString(Decrypt(ms.ToArray(), password))) as JsonObject;
+                }
+                foreach (var e in zip.Entries)
+                {
+                    if (Files.Contains(e.FullName))
                     {
-                        var data = JsonNode.Parse(text);
-                        // ключи: из зашифрованной части, иначе — текущие с этого компьютера
-                        foreach (var sp in SecretPaths)
-                            data.Set(sp, secrets != null ? secrets["settings"]?[sp]?.DeepClone() : _hub.S.Str(sp));
-                        if (secrets != null) data.Set("donationalerts.expires_at", secrets["settings"]?["donationalerts.expires_at"]?.DeepClone());
-                        data.Set("pro.cloud", keepCloud);   // настройки облака на этом ПК не меняем
-                        text = data.ToJsonString(J.Pretty);
+                        using var r = new StreamReader(e.Open());
+                        var text = r.ReadToEnd();
+                        if (e.FullName == "settings.json")
+                        {
+                            var data = JsonNode.Parse(text);
+                            // ключи: из зашифрованной части, иначе — текущие с этого компьютера
+                            foreach (var sp in SecretPaths)
+                                data.Set(sp, secrets?["settings"]?[sp]?.DeepClone() ?? JsonValue.Create(current.Str(sp)));
+                            if (secrets != null) data.Set("donationalerts.expires_at", secrets["settings"]?["donationalerts.expires_at"]?.DeepClone());
+                            data.Set("pro.cloud", keepCloud);   // настройки облака на этом ПК не меняем
+                            text = data.ToJsonString(J.Pretty);
+                        }
+                        batch.Json(e.FullName, text);
                     }
-                    File.WriteAllText(Path.Combine(Config.Profile, e.FullName), text);
+                    else if (e.FullName.StartsWith("media/") && e.Name != "" && !e.FullName[6..].Contains('/'))
+                        batch.Media(e);
+                    else if (e.FullName == "manifest.json")
+                    {
+                        using var r = new StreamReader(e.Open());
+                        ts = JsonNode.Parse(r.ReadToEnd()).Num("ts");
+                    }
                 }
-                else if (e.FullName.StartsWith("media/") && e.Name != "" && !e.FullName[6..].Contains('/'))
-                    e.ExtractToFile(Path.Combine(Config.MediaDir, e.Name), true);
-                else if (e.FullName == "manifest.json")
+                if (secrets != null)
                 {
-                    using var r = new StreamReader(e.Open());
-                    ts = JsonNode.Parse(r.ReadToEnd()).Num("ts");
+                    foreach (var f in TokenFiles)
+                        if (secrets[f] is JsonValue v) batch.Json(f, v.GetValue<string>());
+                    secretsRestored = true;
                 }
             }
-            if (secrets != null)
-            {
-                foreach (var f in TokenFiles)
-                    if (secrets[f] is JsonValue v) File.WriteAllText(Path.Combine(Config.Profile, f), v.GetValue<string>());
-                secretsRestored = true;
-            }
-        }
+            if (Digest(path) != restoredDigest) throw new UserError("Облачная копия изменилась во время восстановления");
+        },()=>FilePath()==path);
+        _hub.State.Data["cloud_digest"] = restoredDigest;
         _hub.State.Data["cloud_restored"] = Math.Max(ts, ActionLog.Now);
         _hub.State.Save();
         _hub.Log.Add("system", "Профиль восстановлен из облачной копии" + (secretsRestored ? " вместе с ключами и входами" : ""));
@@ -288,23 +335,23 @@ public sealed class CloudSync
     public async Task Run()
     {
         _lastHash = Hash();
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
-            await Task.Delay(TimeSpan.FromMinutes(5));
+            await Task.Delay(TimeSpan.FromMinutes(5),_hub.Health.Token);
             if (!Cfg.Bool("enabled") || !Cfg.Bool("auto", true) || FilePath() == "") continue;
             var h = Hash();
             if (h == _lastHash) continue;
-            try { Save(false); }
+            try { await Save(false); }
             catch (Exception e) { Status = "ошибка: " + e.Message; }
         }
     }
 
     /// <summary>Сохранение при выходе из программы (если включено автосохранение).</summary>
-    public void SaveOnExit()
+    public async Task SaveOnExit()
     {
         try
         {
-            if (Cfg.Bool("enabled") && Cfg.Bool("auto", true) && FilePath() != "" && Hash() != _lastHash) Save(false);
+            if (Cfg.Bool("enabled") && Cfg.Bool("auto", true) && FilePath() != "" && Hash() != _lastHash) await Save(false);
         }
         catch { }
     }

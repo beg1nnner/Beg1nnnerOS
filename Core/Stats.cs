@@ -13,6 +13,24 @@ public sealed class Stats
     private readonly SqliteConnection _db;
     private readonly object _lock = new();
 
+    public string Integrity { get; private set; } = "…";
+    internal void Check()
+    {
+        try { Integrity = Query("PRAGMA quick_check(1)")[0][0]?.ToString()=="ok" ? "OK" : "ERROR"; }
+        catch { Integrity="ERROR"; }
+    }
+    private SqliteTransaction _batch;
+    private int _messages;
+    public void Flush()
+    {
+        lock (_lock)
+        {
+            if (_batch==null) return;
+            try { _batch.Commit(); }
+            finally { _batch.Dispose(); _batch=null; _messages=0; }
+        }
+    }
+
     public Stats(string path)
     {
         _db = new SqliteConnection($"Data Source={path}");
@@ -42,7 +60,9 @@ public sealed class Stats
     {
         lock (_lock)
         {
+            if (_batch!=null && !sql.StartsWith("INSERT INTO chat ") && !sql.StartsWith("INSERT INTO words ")) Flush();
             using var cmd = _db.CreateCommand();
+            cmd.Transaction = _batch;
             cmd.CommandText = sql;
             foreach (var (k, v) in args) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
             cmd.ExecuteNonQuery();
@@ -54,6 +74,7 @@ public sealed class Stats
         lock (_lock)
         {
             using var cmd = _db.CreateCommand();
+            cmd.Transaction = _batch;
             cmd.CommandText = sql;
             foreach (var (k, v) in args) cmd.Parameters.AddWithValue(k, v ?? DBNull.Value);
             using var r = cmd.ExecuteReader();
@@ -85,6 +106,16 @@ public sealed class Stats
         "это","эти","эта","про","при","the","a","an","to","of","and","is","it","in","you","i","that","on","for","me","my","so","this","be","are","was",
     };
     public void Chat(string login, string name, string stream, string text = "")
+    {
+        lock (_lock)
+        {
+            _batch ??= _db.BeginTransaction();
+            try { InsertChat(login,name,stream,text); }
+            finally { if (++_messages>=64) Flush(); }
+        }
+    }
+
+    private void InsertChat(string login,string name,string stream,string text)
     {
         var now = ActionLog.Now;
         Exec("INSERT INTO chat VALUES($ts,$l,$n,$s)", ("$ts", now), ("$l", login), ("$n", name), ("$s", stream));

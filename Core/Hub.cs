@@ -15,6 +15,7 @@ namespace Beg1nnnerOS.Core;
 public sealed class Hub
 {
     public readonly double Started = ActionLog.Now;
+    public readonly RuntimeHealth Health;
     public readonly HubLoop Loop = new();
     public readonly HttpClient Http;
     public readonly JsonStore Settings;
@@ -70,7 +71,8 @@ public sealed class Hub
 
     public Hub()
     {
-        Http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        Health = new RuntimeHealth(this);
+        Http = new HttpClient(new HttpClientHandler { MaxConnectionsPerServer = 8 }) { Timeout = TimeSpan.FromSeconds(30) };
         Http.DefaultRequestHeaders.UserAgent.ParseAdd($"Beg1nnnerOS/{Config.Version}");
         Settings = new JsonStore(Path.Combine(Config.Profile, "settings.json"), Config.DefaultSettings());
         ApplyLanguage();
@@ -83,13 +85,29 @@ public sealed class Hub
             ui["studio_migrated"] = true;
             Settings.Save();
         }
-        // 2.7: в розыгрыше у подписчиков по умолчанию обычный шанс (×1), а не двойной; своё значение, отличное от прежнего ×2, не трогаем
-        if (S.Obj("pro")?.Obj("giveaway") is JsonObject gv && !gv.Bool("luck_migrated"))
+        // Старые параметры денежных механик не используются и не показываются в настройках.
+        var changed = false;
+        if (S.Obj("pro")?.Obj("giveaway") is JsonObject gv)
         {
-            if (gv.Int("sub_luck", 1) == 2) gv["sub_luck"] = 1;
-            gv["luck_migrated"] = true;
-            Settings.Save();
+            foreach (var key in new[] { "sub_luck", "subs_only", "reward_title", "luck_migrated" })
+                changed |= gv.Remove(key);
+            if (string.IsNullOrWhiteSpace(gv.Str("keyword")))
+            {
+                gv["keyword"] = "!участвую";
+                changed = true;
+            }
         }
+        if (S.Obj("wheel") is JsonObject wheel)
+        {
+            changed |= wheel.Remove("donation");
+            foreach (var item in wheel.Arr("wheels") ?? new JsonArray())
+                if (item?.Obj("viewer") is JsonObject viewer)
+                {
+                    changed |= viewer.Remove("donation");
+                    changed |= viewer.Remove("giveaway");
+                }
+        }
+        if (changed) Settings.Save();
         State = new JsonStore(Path.Combine(Config.Profile, "state.json"),
             new JsonObject { ["announced_stream"] = "", ["autopost_stream"] = "", ["reward_ids"] = new JsonObject() });
         Log = new ActionLog(Config.Profile);
@@ -130,20 +148,21 @@ public sealed class Hub
     public void Start()
     {
         Log.Add("system", $"Beg1nnnerOS {Config.Version} запущен. Профиль: {(Config.ProfileName == "" ? Profiles.MainTitle : Config.ProfileName)} ({Config.Profile})");
-        Loop.Start(EventSub.Run);
-        Loop.Start(Stream.Run);
-        Loop.Start(Timers.Run);
-        Loop.Start(Events.Run);
+        Health.Start();
+        Health.Supervise("Twitch",EventSub.Run);
+        Health.Supervise("Stream",Stream.Run);
+        Health.Supervise("Timers",Timers.Run);
+        Health.Supervise("Events",Events.Run);
         Loop.Start(Music.Run);
-        Loop.Start(Alerts.Run);
+        Health.Supervise("Alerts",Alerts.Run);
         Loop.Start(Votes.Run);
         Loop.Start(Wheel.Run);
         Loop.Start(ViewerWheel.Run);
         Loop.Post(() => Captions.Apply());
         Models.CheckOnStartup();   // только проверка скачанных моделей; загрузка — исключительно по кнопке
-        Loop.Start(Donations.Run);
+        Health.Supervise("Donations",Donations.Run);
         Loop.Start(YtDlp.UpdateIfNeeded);
-        Loop.Start(Updater.Run);
+        Health.Supervise("Updater",Updater.Run);
         Pro.Start();
         Loop.Start(async () =>
         {
@@ -157,7 +176,23 @@ public sealed class Hub
     {
         // открытый сбор колеса зрителей: награды на паузу, чтобы на канале не осталось активных наград без обработки
         try { Loop.Run(ViewerWheel.PauseOnExit).Wait(5000); } catch { }
-        try { Loop.CallSync(() => { Pro.Cloud.SaveOnExit(); Music.SaveQueue(true); Captions.Stop(); Music.Player.Stop(); return true; }).Wait(8000); } catch { }
+        try
+        {
+            var exit = Loop.Run(async () => {
+                Health.Cancel();
+                EventSub.Restart();
+                Donations.Restart();
+                Http.CancelPendingRequests();
+                Stats.Flush();
+                Music.SaveQueue(true);
+                Captions.Stop();
+                Music.Player.Stop();
+                await Pro.Cloud.SaveOnExit();
+            });
+            if (exit.Wait(8000)) Health.Completed();
+        }
+        catch (Exception ex) { Log.Error(ex.Message); }
+        Log.Finish();
     }
 
     public void OnAccountChanged(string kind)

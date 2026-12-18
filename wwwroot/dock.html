@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <link rel="icon" href="/static/favicon.png">
 <title>Beg1nnnerOS — док</title>
 <link rel="stylesheet" href="/static/style.css">
@@ -260,9 +261,10 @@ async function tick(pushed) {
     $("dvotes").textContent = c && m.votes ? `skip ${m.votes}/${m.votes_needed}` : "";
     $("qn").textContent = m.queue.length ? m.queue.length + " · " + fm(m.queue.reduce((a, t) => a + (t.duration || 0), 0)) : "";
     $("who").textContent = c ? (c.requester ? "Заказ: " + c.requester : "") + (c.paused ? " · пауза" : "") : "";
+    CreatorName.mark($("who"),c?.requester,c?.login);
     if (Date.now() - volBusy > 1500) { $("vol").value = m.volume; $("volv").textContent = m.volume; }
     if (Date.now() - masterBusy > 1500) { $("master").value = s.alerts.volume; $("mv").textContent = s.alerts.volume; }
-    $("queue").innerHTML = m.queue.map((t, i) => `<div class="dq"><span class="n">${i + 1}</span><span class="tt"><b data-noi18n>${esc(t.title)}</b><small data-noi18n>${esc(t.requester)}</small></span><span class="n">${fm(t.duration)}</span></div>`).join("") || '<span class="muted small">Очередь пуста</span>';
+    $("queue").innerHTML = m.queue.map((t, i) => `<div class="dq"><span class="n">${i + 1}</span><span class="tt"><b data-noi18n>${esc(t.title)}</b><small data-noi18n>${CreatorName.html(t.requester,t.login)}</small></span><span class="n">${fm(t.duration)}</span></div>`).join("") || '<span class="muted small">Очередь пуста</span>';
     $("apend").textContent = `В очереди алертов: ${s.alerts.pending}` + (s.alerts.current ? ` · показ: ${s.alerts.current.name}` : "") +
       (s.ready.alerts_source ? "" : " · источник /alerts не подключён");
   } catch (e) {}
@@ -284,7 +286,7 @@ async function hist() {
     HITEMS = data.items;
     $("hlist").innerHTML = HITEMS.map(t => { const d = new Date(t.ts * 1000);
       return `<div class="h"><span class="t">${d.toLocaleTimeString("ru-RU", {hour: "2-digit", minute: "2-digit"})}</span>
-        <span class="n">${esc(t.title)}${t.requester ? `<div class="w">${esc(t.requester)}</div>` : ""}</span>
+        <span class="n">${esc(t.title)}${t.requester ? `<div class="w">${CreatorName.html(t.requester,t.login)}</div>` : ""}</span>
         <button class="sm" title="В очередь заново" data-i="${HITEMS.indexOf(t)}">＋</button></div>`; }).join("")
       || '<span class="muted small">Треков пока нет</span>';
     $("hlist").querySelectorAll("button[data-i]").forEach(b => b.onclick = async () => {

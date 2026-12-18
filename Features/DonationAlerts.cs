@@ -169,7 +169,7 @@ public sealed class DonationAlerts
     public async Task Run()
     {
         var backoff = 3.0;
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             var token = _restart.Token;
             if (Token == "")
@@ -199,7 +199,8 @@ public sealed class DonationAlerts
                 _hub.Log.Error($"DonationAlerts: {e.GetType().Name}: {e.Message}");
             }
             Connected = false;
-            await Wait(backoff);
+            if (_hub.Health.Token.IsCancellationRequested) return;
+            await Wait(backoff * (0.85 + Random.Shared.NextDouble()*0.30));
             backoff = Math.Min(backoff * 2, 120);
         }
     }
@@ -301,10 +302,6 @@ public sealed class DonationAlerts
         {
             ["user"] = name, ["amount"] = amountText, ["currency"] = d.Str("currency"), ["message"] = d.Str("message").Trim(),
         });
-        _hub.Wheel.OnDonation(name, amount);   // колесо фортуны за донат от заданной суммы
-        // колесо зрителей: донат с названием варианта добавляет баллы по курсу (если включено)
-        _hub.ViewerWheel.OnDonation(name, amount, d.Str("currency"), d.Str("message"));
-
         // Музыкальный заказ: текст доната трактуется как название/ссылка на трек.
         var musicQuery = d.Str("message").Trim();
         var minMusicDonation = Math.Max(0, _hub.S.Num("music.donation_music_min", 100));

@@ -53,7 +53,7 @@ public sealed partial class WebServer
             await P.Giveaway.Start(b);
             // запоминаем поля формы для следующего раза
             var g = _hub.S.Obj("pro.giveaway");
-            foreach (var k in new[] { "prize", "keyword", "reward_title", "minutes", "subs_only", "followers_only", "sub_luck", "winners" })
+            foreach (var k in new[] { "prize", "keyword", "minutes", "followers_only", "winners" })
                 if (b[k] != null) g[k] = b[k].DeepClone();
             _hub.Settings.Save();
             return Ok(P.Giveaway.State());
@@ -72,8 +72,8 @@ public sealed partial class WebServer
         app.MapPost("/api/pro/giveaway/finish", H((c, b) => { P.Giveaway.Finish(); return Ok(P.Giveaway.State()); }));
 
         // облачная копия
-        app.MapPost("/api/pro/cloud/save", H((c, b) => Ok(P.Cloud.Save(true))));
-        app.MapPost("/api/pro/cloud/restore", H((c, b) => Ok(P.Cloud.Restore(b.Str("password")))));
+        app.MapPost("/api/pro/cloud/save", H(async (c, b) => Ok(await P.Cloud.Save(true))));
+        app.MapPost("/api/pro/cloud/restore", H(async (c, b) => Ok(await P.Cloud.Restore(b.Str("password")))));
 
         // профили
         app.MapPost("/api/pro/profiles", H((c, b) =>

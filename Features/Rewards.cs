@@ -225,35 +225,101 @@ public sealed class Rewards
         catch (Exception e) { _hub.Log.Error($"Не удалось {(ok ? "подтвердить" : "вернуть баллы за")} выкуп: {e.Message}"); }
     }
 
-    /// <summary>
-    /// Подтвердить (ok) или вернуть баллы за покупку заказа музыки — с повторами: если Twitch недоступен или токен
-    /// обновляется, ещё две попытки с паузой. Не вышло — запись в журнал, чтобы стример вернул баллы вручную.
-    /// </summary>
-    public async Task Settle(string rewardId, string redemptionId, bool ok, string who, string title, int cost)
+    private readonly JsonStore _ledger = new(System.IO.Path.Combine(Config.Profile,"music-settlements.json"));
+    private readonly HashSet<string> _processing = new(), _incoming = new();
+
+    public void ResumePayments()
     {
-        if (string.IsNullOrEmpty(rewardId) || string.IsNullOrEmpty(redemptionId)) return;
-        if (IsForeign(rewardId))
+        foreach (var kv in _ledger.Data.ToList())
         {
-            if (!ok) _hub.Log.Add("skip", $"Баллы не возвращены автоматически ({who}, «{title}», {cost}): награда создана другим способом входа. " +
-                                          "Верните их вручную на Twitch («Очередь запросов наград») или пересоздайте награду.");
+            var t = _hub.Music.Queue.FirstOrDefault(x => x.Redemption?.RedemptionId == kv.Key);
+            if (t != null) t.Pay = kv.Value.Str("state");
+            if (kv.Value.Str("state") is "settling" or "manual")
+                _hub.Loop.Start(() => Deliver(kv.Key,t));
+        }
+    }
+
+    public void Schedule(Track t, bool confirm, bool tell)
+    {
+        if (t?.Redemption == null || t.Pay != "pending") return;
+        var (rid,id,cost) = t.Redemption.Value;
+        if (string.IsNullOrEmpty(id)) return;
+        if (_ledger.Data[id] != null) { t.Pay = _ledger.Data[id].Str("state"); return; }
+        _ledger.Data[id] = new JsonObject {
+            ["rid"]=rid, ["confirm"]=confirm, ["cost"]=cost, ["state"]="settling",
+            ["name"]=t.Requester, ["login"]=t.Login, ["title"]=t.Title,
+            ["stream"]=_hub.Stream.Key, ["channel"]=_hub.Twitch.BroadcasterId, ["tell"]=tell
+        };
+        try { _ledger.Save(); }
+        catch (Exception e)
+        {
+            _ledger.Data.Remove(id);
+            _hub.Log.Error("Проверьте награду вручную на Twitch. Ошибка записи операции " + e.Message);
             return;
         }
-        // при запуске программы Twitch может быть ещё не подключён — ждём до минуты
-        for (var i = 0; i < 60 && !_hub.Twitch.Streamer.Ready; i++) await Task.Delay(1000);
-        string last = "";
-        foreach (var pause in new[] { 0, 3, 8 })
+        t.Pay = "settling";
+        _hub.Music.SaveQueue(true);
+        _hub.Loop.Start(() => Deliver(id,t));
+    }
+
+    internal static async Task<bool> Reconcile(string target, Func<Task<string>> read,
+        Func<Task> apply, Func<int,Task> wait, Action<Exception> log)
+    {
+        foreach (var delay in new[] {0,3000,8000})
         {
-            if (pause > 0) await Task.Delay(pause * 1000);
+            if (delay > 0) await wait(delay);
             try
             {
-                await _hub.Twitch.SetRedemption(rewardId, redemptionId, ok ? "FULFILLED" : "CANCELED");
+                var state = await read();
+                if (state == target) return true;
+                if (state != "UNFULFILLED") return false;
+                await apply();
+                return true;
+            }
+            catch (Exception e) { log(e); }
+        }
+        return false;
+    }
+
+    private async Task Deliver(string id,Track track)
+    {
+        var item = _ledger.Data[id];
+        if (item == null || item.Str("state") is "done" or "refunded" || !_processing.Add(id)) return;
+        try
+        {
+            var rid = item.Str("rid");
+            var confirm = item.Bool("confirm");
+            var target = confirm ? "FULFILLED" : "CANCELED";
+            var tw = _hub.Twitch;
+            for (var i=0; i<60 && !tw.Streamer.Ready; i++) await Task.Delay(1000);
+            bool Available() => tw.Streamer.Ready && !IsForeign(rid) &&
+                (item.Str("channel") == "" || item.Str("channel") == tw.BroadcasterId);
+            var success = await Reconcile(target, async () =>
+            {
+                if (!Available()) return "";
+                var reply = await tw.Api(System.Net.Http.HttpMethod.Get,"/channel_points/custom_rewards/redemptions",
+                    new() { ["broadcaster_id"]=tw.BroadcasterId, ["reward_id"]=rid, ["id"]=id });
+                var row = reply.Arr("data")?.FirstOrDefault(x=>x.Str("id")==id);
+                return row.Str("status").ToUpperInvariant();
+            }, () => Available() ? tw.SetRedemption(rid,id,target) : Task.FromException(new InvalidOperationException()),
+            ms=>Task.Delay(ms),e=>_hub.Log.Add("skip","Проверка операции Twitch: " + e.Message));
+            var result = !success ? "manual" : confirm ? "done" : "refunded";
+            item["state"] = result;
+            _ledger.Save();
+            if (track != null) { track.Pay = result; _hub.Music.SaveQueue(true); }
+            var name = item.Str("name");
+            var title = item.Str("title");
+            if (!success)
+            {
+                _hub.Log.Error($"Проверьте вручную на Twitch: {name}, {title}, {id}");
                 return;
             }
-            catch (Exception e) { last = e is TwitchException te ? te.Reason : e.Message; }
+            _hub.Stats.Music(item.Str("stream"),confirm?"paid":"refund",confirm?"ok":"refunded",item.Str("login"),name,title,item.Int("cost"));
+            _hub.Log.Add("music", (confirm ? "Заказ подтверждён: " : "Баллы возвращены: ") + name + " · " + title);
+            if (!confirm && item.Bool("tell") && name != "" && _hub.S.Bool("music.chat_errors",true))
+                await tw.SendChat($"@{name}, баллы за «{title}» возвращены");
         }
-        _hub.Log.Error(ok
-            ? $"Не удалось подтвердить на Twitch заказ {who} «{title}» ({cost} баллов): {last}. Покупка осталась в «Очереди запросов наград» — отметьте её там"
-            : $"Не удалось вернуть баллы {who} за «{title}» ({cost} баллов): {last}. Верните их вручную в «Очереди запросов наград» на Twitch");
+        finally { _processing.Remove(id); }
     }
 
     // ---------- выкупы ----------
@@ -274,13 +340,17 @@ public sealed class Rewards
             if (GetDesired().Values.Any(d => string.Equals(d.Title, title, StringComparison.OrdinalIgnoreCase)))
                 _hub.Log.Error($"Награда «{title}» выкуплена, но она не связана с программой (создана вручную на Twitch?). " +
                                "Удалите её на Twitch и нажмите «Синхронизировать с Twitch» в разделе «Награды».");
-            await _hub.Pro.OnRedemption(ev);   // участие в розыгрыше
             return;
         }
         if (status != "" && status != "unfulfilled") return;
         var cost = ev.Int("reward.cost");
         if (key.StartsWith("music:"))
-            await MusicRedemption(key[6..], ev, rid, redId, cost, name, login);
+        {
+            if (_ledger.Data[redId] != null || _hub.Music.Current?.Redemption?.RedemptionId == redId ||
+                _hub.Music.Queue.Any(t=>t.Redemption?.RedemptionId == redId) || !_incoming.Add(redId)) return;
+            try { await MusicRedemption(key[6..], ev, rid, redId, cost, name, login); }
+            finally { _incoming.Remove(redId); }
+        }
         else if (key.StartsWith("alert:"))
             await _hub.Alerts.OnRedemption(key[6..], rid, redId, name, login);
         else if (key.StartsWith("wheel:"))
@@ -341,9 +411,9 @@ public sealed class Rewards
             }
             else
             {
-                await Complete(rid, redId, false);
+                Schedule(new Track { Redemption=(rid,redId,cost), Pay="pending", Login=login, Requester=name, Title="Пропуск" },false,true);
                 stats.Music(sk, "skip", "rejected", login, name, "", 0);
-                await _hub.Twitch.SendChat($"@{name}, сейчас ничего не играет — баллы возвращены");
+                await _hub.Twitch.SendChat($"@{name}, сейчас ничего не играет — проверьте статус возврата в Twitch");
             }
             return;
         }
@@ -355,11 +425,11 @@ public sealed class Rewards
         var (ok, text, track) = await music.Request(ev.Str("user_input"), name, login, 0, false, (rid, redId, cost), priority, tm);
         // Принятый заказ НЕ подтверждается сразу: покупка остаётся «ожидающей» и подтверждается, когда трек
         // отыграет 30 секунд (Music.ConfirmPay). Отклонённый — возвращается сразу, как раньше.
-        if (!ok) await Complete(rid, redId, false);
+        if (!ok) Schedule(new Track { Redemption=(rid,redId,cost), Pay="pending", Login=login, Requester=name, Title=ev.Str("user_input") },false,true);
         // потраченные баллы учитываются в статистике при подтверждении (тип paid), а не при заказе
         stats.Music(sk, ok ? kind : Music.IsRepeatText(text) ? "repeat" : kind, ok ? "ok" : "rejected", login, name, track?.Title ?? ev.Str("user_input"), 0);
         _hub.Log.Add("music", $"Заказ от {login}: {text}");
-        if (!ok) await _hub.Twitch.SendChat($"@{name}, заказ отклонён: {text}. Баллы возвращены");
+        if (!ok) await _hub.Twitch.SendChat($"@{name}, заказ отклонён: {text}. Проверьте статус возврата в Twitch");
         else if (_hub.S.Bool("music.announce")) await _hub.Twitch.SendChat($"@{name}, {text}");
     }
 }

@@ -1,0 +1,121 @@
+const revisions = [];
+let lastMode = "", healthBusy = false, panelHidden = false;
+function saveStatus(label) {
+  $("save-status").textContent=tr(label);
+}
+function rememberRevision(undo) {
+  if (!undo || DEMO.on) return;
+  const keys=[];
+  function walk(o,prefix=""){
+    for(const [key,value] of Object.entries(o)){
+      const path=prefix+key;
+      if(/token|password|secret|webhook|api_key|expires_at|has_|bot_login|client_id/i.test(path)) {delete o[key];continue;}
+      if(value && typeof value==="object"&&!Array.isArray(value)){
+        walk(value,path+".");
+        if(!Object.keys(value).length) delete o[key];
+      } else keys.push(path);
+    }
+  }
+  walk(undo);
+  if(!keys.length) return;
+  revisions.unshift({undo,keys,time:new Date().toLocaleTimeString()});
+  revisions.splice(10);
+  renderHistory();
+}
+function renderHistory(){
+  $("pref-history").replaceChildren(...revisions.map((x,i)=>{
+    const b=document.createElement("button");
+    b.className="sm";
+    b.textContent=x.time+" · "+x.keys.slice(0,3).join(", ");
+    b.onclick=async()=>{
+      if(DEMO.on||!await confirmDlg({title:tr("Вернуть настройки?"),text:x.keys.join(", ")}))return;
+      await flushSave();
+      if(revisions[i]!==x)return;
+      const patch={};
+      for(const row of revisions.slice(0,i+1))
+        for(const key of row.keys) setPath(patch,key,getPath(row.undo,key));
+      await api("/settings",patch);revisions.splice(0,i+1);UNDO=null;
+      await loadSettings();renderHistory();saveStatus("Сохранено");
+    };
+    return b;
+  }));
+}
+function settingEntries(){
+  const entries=[];
+  for(const el of document.querySelectorAll("main [data-s]")){
+    const section=el.closest("main > section");
+    if(!section || el.closest("[data-no-search]") || el.hasAttribute("data-secret") || el.type==="password" || el.type==="hidden")continue;
+    const label=el.closest("label")?.cloneNode(true);
+    label?.querySelectorAll("select,button,input,textarea,.seg").forEach(n=>n.remove());
+    const t=label?.textContent.trim().slice(0,85)||el.dataset.s;
+    entries.push({t,where:el.dataset.s,el,p:section.id.slice(2),sub:el.closest("[data-tab]")?.dataset.tab});
+  }
+  return entries;
+}
+function renderPins(){
+  const items=settingEntries().filter(x=>!x.where.includes("password"));
+  const select=$("pref-select");
+  const old=select.value;
+  select.replaceChildren(...items.map(x=>new Option(x.t+" · "+x.where,x.where)));
+  if(old) select.value=old;
+  const pins=Array.isArray(S?.ui?.pinned_fields)?S.ui.pinned_fields:[];
+  $("pref-pins").replaceChildren(...items.filter(x=>pins.includes(x.where)).map(x=>{
+    const b=document.createElement("button");
+    b.className="sm";b.textContent="★ "+x.t;
+    b.onclick=()=>{go(x.p,x.sub);setTimeout(()=>{x.el.scrollIntoView({block:"center"});x.el.focus();},60)};
+    return b;
+  }));
+}
+function togglePin(){
+  if(!S || DEMO.on)return;
+  const k=$("pref-select").value;
+  if(!k)return;
+  const pins=new Set(Array.isArray(S.ui.pinned_fields)?S.ui.pinned_fields:[]);
+  if(pins.has(k))pins.delete(k);else pins.add(k);
+  S.ui.pinned_fields=[...pins];renderPins();queueSave($("pref-select"),100);
+}
+function applyPerformance(){
+  const mode=S?.ui?.performance||"standard";
+  document.documentElement.dataset.performance=mode;
+  document.documentElement.classList.toggle("compact-ui",!!S?.ui?.compact);
+  if(lastMode&&mode!==lastMode) reconnectPanel();
+  lastMode=mode;
+  renderPins();
+}
+function panelAsleep(){return panelHidden||document.hidden}
+function syncVisibility(){
+  if(panelAsleep()){closePanelSocket();return;}
+  wsState();healthRefresh();
+}
+document.addEventListener("visibilitychange",syncVisibility);
+window.chrome?.webview?.addEventListener("message",e=>{
+  if(e.data?.type==="visibility"){panelHidden=!e.data.visible;syncVisibility();}
+});
+async function healthRefresh(){
+  if(healthBusy||panelAsleep()||!$("health-view").offsetParent||DEMO.on)return;
+  healthBusy=true;
+  const begin=performance.now();
+  try{
+    const h=await api("/diagnostics");
+    const on=x=>tr(x?"Подключён":"Не подключён");
+    const metrics=[["CPU",h.cpu+"%"],["RAM",h.ram+" MiB"],["Пик памяти",h.peak+" MiB"],["API",Math.round(performance.now()-begin)+" ms"],
+      ["Twitch",on(h.twitch)],["OBS · "+tr("Плеер"),on(h.obs)],["SQLite",h.db],["Время работы",fmt(h.seconds)],
+      ["Задержка цикла",h.lag+" ms"],["Перезапуски задач",h.restarts],["Ошибки",h.errors],["Пропуски журнала",h.dropped]];
+    $("health-grid").replaceChildren(...metrics.map(([k,v])=>{
+      const cell=document.createElement("div"),value=document.createElement("b");
+      value.textContent=v;cell.append(tr(k),value);return cell;
+    }));
+    $("health-errors").textContent=(h.interrupted?tr("Предыдущая сессия завершилась неожиданно.")+"\n":"")+h.recent.map(x=>safeMask(x.text)).join("\n");
+  }catch{ $("health-errors").textContent=tr("Не удалось загрузить"); }
+  finally{healthBusy=false;}
+}
+setInterval(healthRefresh,3000);
+function mergeState(state,delta){
+  for(const [k,v] of Object.entries(delta)){
+    if(k==="__proto__"||k==="constructor"||k==="prototype")continue;
+    if(v && typeof v==="object" && Object.hasOwn(v,"$replace")) state[k]=v.$replace;
+    else if(v && typeof v==="object"&&!Array.isArray(v)&&state[k]&&typeof state[k]==="object"&&!Array.isArray(state[k]))mergeState(state[k],v);
+    else state[k]=v;
+  }
+  return state;
+}

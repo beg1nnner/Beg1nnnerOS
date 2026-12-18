@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <title>Beg1nnnerOS — колесо фортуны</title>
 <style>
   @font-face { font-family:"Geist"; src:url("/static/fonts/Geist.woff2") format("woff2"); font-weight:100 900; font-display:swap; }
@@ -198,11 +199,17 @@ function draw(sectors, winner = -1) {
     if (room < size * 2.2) return;
     ctx.save(); ctx.rotate(mid);
     const name = upper ? x.s.name.toUpperCase() : x.s.name;
-    const t = fitText(name, room, size);
+    const author = CreatorName.is(x.s.name);
+    const t = author ? "Beg1nnner · "+CreatorName.label() : fitText(name, room, size);
+    if (author) ctx.font = "800 "+size+"px "+css("--font");
     ctx.textAlign = "right"; ctx.textBaseline = "middle";
     ctx.fillStyle = lum(x.s.color || "#000") > 0.62 ? "#111" : "#fff";
     ctx.shadowColor = "rgba(0,0,0,.45)"; ctx.shadowBlur = 4;
-    ctx.fillText(t, r - W / 28, 0);
+    if (author) {
+      ctx.lineWidth=size*.12; ctx.strokeStyle="#392408"; ctx.lineJoin="round";
+      ctx.strokeText(t,r-W/28,0,room); ctx.fillStyle=CreatorName.gold;
+      ctx.fillText(t,r-W/28,0,room);
+    } else ctx.fillText(t, r - W / 28, 0);
     ctx.restore();
   });
   if (winner >= 0 && L[winner]) {   // подсветка выигравшего сектора
@@ -268,13 +275,14 @@ function frame(now) {
 function showResult(s) {
   const name = s.sectors[s.result].name;
   const label = s.giveaway ? "Победитель" : s.elimination ? "Выбывает" : s.viewer ? "Победил" : "Выпало";
-  $("res").innerHTML = `<small>${esc(tr(label))}</small>${esc(name)}`;
+  $("res").innerHTML = `<small>${esc(tr(label))}</small>${CreatorName.html(name)}`;
   $("res").classList.add("show");
 }
 function esc(t) { return String(t ?? "").replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
 function header(s) {
   $("wname").textContent = CFG.title === false ? "" : (s.giveaway ? tr("Розыгрыш") + ": " + s.wheel : s.wheel);
   $("who").textContent = s.elimination ? `${tr("На выбывание")} · ${tr("круг")} ${s.round}` : s.user ? `${tr("крутит")} ${s.user}` : "";
+  if (!s.elimination) CreatorName.mark($("who"),s.user,s.login);
   $("wlabel").textContent = ""; $("timer").textContent = "";
 }
 
@@ -310,10 +318,10 @@ function renderSide(v) {
   const ids = disp.map(x => x.name);
   const html = top.map(x => {
     const i = ids.indexOf(x.name);
-    return `<li><span class="dot" style="background:${i >= 0 ? colorAt(i, n) : OTHERS_COLOR}"></span><span class="nm">${esc(x.name)}</span><span class="pc">${esc(x.pct)}%</span></li>`;
+    return `<li><span class="dot" style="background:${i >= 0 ? colorAt(i, n) : OTHERS_COLOR}"></span><span class="nm">${CreatorName.html(x.name)}</span><span class="pc">${esc(x.pct)}%</span></li>`;
   }).join("");
   if ($("toplist")._h !== html) { $("toplist")._h = html; $("toplist").innerHTML = html; }   // без перерисовки — анимация появления не повторяется
-  $("lastbuy").innerHTML = v && v.last ? `${esc(tr("последняя покупка"))}: <b>${esc(v.last.user)}</b> +${esc(Number(v.last.points).toLocaleString("ru-RU"))}` : "";
+  $("lastbuy").innerHTML = v && v.last ? `${esc(tr("последняя покупка"))}: <b>${CreatorName.html(v.last.user,v.last.login)}</b> +${esc(Number(v.last.points).toLocaleString("ru-RU"))}` : "";
   document.body.classList.toggle("side", top.length > 0);
 }
 function showViewer(v) {
@@ -324,6 +332,7 @@ function showViewer(v) {
   $("wlabel").textContent = v.label || "";
   $("who").textContent = v.status === "open" ? tr("Сбор открыт") : v.status === "between" ? `${tr("На выбывание")} · ${tr("осталось")} ${v.left}`
     : v.status === "done" && v.winner ? `${tr("Победил")}: ${v.winner}` : v.status === "closed" ? tr("Сбор закрыт") : "";
+  if (v.status === "done") CreatorName.mark($("who"),v.winner);
   $("timer").textContent = v.ends_in > 0 ? fmtTime(v.ends_in) : "";
   renderSide(v);
   if (!growRaf) growRaf = requestAnimationFrame(vwFrame);
@@ -331,6 +340,7 @@ function showViewer(v) {
 function hideViewer() {
   VW = null; stopGrow();
   document.body.classList.remove("vw", "side");
+  if (!s.elimination) CreatorName.mark($("who"),s.user,s.login);
   $("wlabel").textContent = ""; $("timer").textContent = "";
 }
 

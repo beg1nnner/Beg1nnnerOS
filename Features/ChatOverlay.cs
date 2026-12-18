@@ -72,7 +72,7 @@ public sealed class ChatOverlay
                         ["url"] = $"https://static-cdn.jtvnw.net/emoticons/v2/{emoteId}/default/dark/2.0",
                     });
                 else if (type == "mention")
-                    frags.Add(new JsonObject { ["t"] = "mention", ["text"] = f.Str("text") });
+                    frags.Add(new JsonObject { ["t"] = "mention", ["text"] = f.Str("text"), ["login"] = f.Str("mention.user_login") });
                 else
                     frags.Add(new JsonObject { ["t"] = "text", ["text"] = f.Str("text") });
             }

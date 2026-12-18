@@ -15,7 +15,7 @@ namespace Beg1nnnerOS.Core;
 /// Проверка обновлений через GitHub Releases: через 5 с после запуска, затем каждый час
 /// и при открытии панели, если с прошлой проверки прошло больше 10 минут.
 /// Новая версия = релиз с тегом вида v2.1.1 и приложенным установщиком Beg1nnnerOS-Setup-*.exe.
-/// Установка: скачать установщик → проверить SHA-256 (если GitHub его отдал) → закрыть программу →
+/// Установка: скачать установщик → проверить обязательный SHA-256 → закрыть программу →
 /// тихо обновить в ту же папку → программа запускается снова (это делает сам установщик).
 /// </summary>
 public sealed class Updater
@@ -73,18 +73,19 @@ public sealed class Updater
     public async Task Run()
     {
         await Task.Delay(TimeSpan.FromSeconds(5));
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             if (_hub.S.Bool("update.auto_check", true))
             {
                 try { await Check(); } catch { /* статус уже записан */ }
             }
-            await Task.Delay(Period);
+            await Task.Delay(Period,_hub.Health.Token);
         }
     }
 
     public async Task Check()
     {
+        if (Downloading) return;
         await _gate.WaitAsync();
         try
         {
@@ -142,7 +143,11 @@ public sealed class Updater
     public void EnsureCanInstall()
     {
         if (!Available) throw new UserError("Обновлений нет.");
+        if (_gate.CurrentCount == 0) throw new UserError("Дождитесь окончания проверки обновлений");
         if (_assetUrl == "") throw new UserError("К релизу не приложен установщик — скачайте обновление со страницы релиза.");
+        if (_sha256.Length!=64 || !_sha256.All(Uri.IsHexDigit)) throw new UserError("У релиза нет SHA-256. Автоустановка отменена.");
+        if (_assetName!=Path.GetFileName(_assetName) || !_assetName.Equals($"Beg1nnnerOS-Setup-{Latest}.exe",StringComparison.OrdinalIgnoreCase))
+            throw new UserError("Неожиданное имя установщика");
     }
 
     /// <summary>Скачивает установщик и запускает тихое обновление. Программа после этого закрывается.</summary>
@@ -177,21 +182,20 @@ public sealed class Updater
                 }
                 if (_assetSize > 0 && done != _assetSize) throw new IOException("файл скачался не полностью");
                 var hash = Convert.ToHexString(sha.GetHashAndReset()).ToLowerInvariant();
-                if (_sha256 != "" && hash != _sha256) throw new IOException("контрольная сумма не совпала — файл повреждён");
+                if (hash != _sha256) throw new IOException("контрольная сумма не совпала — файл повреждён");
             }
+            Status = "создаю резервную копию…";
+            await Backup.CreateAsync("before-update");
+            await Task.Run(Recovery.Capture);
+            using var guard = new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read);
+            if (!Convert.ToHexString(await SHA256.HashDataAsync(guard)).Equals(_sha256,StringComparison.OrdinalIgnoreCase))
+                throw new IOException("Установщик изменился");
             Progress = 100;
             Status = "устанавливаю обновление…";
             _hub.Log.Add("system", $"Устанавливаю обновление {Latest}. Программа перезапустится сама.");
 
-            // Ждём ~3 с, чтобы эта копия программы успела закрыться, затем тихая установка поверх.
-            // Установщик сам запускает программу после тихой установки.
-            var args = $"/c ping -n 4 127.0.0.1 >nul & start \"\" \"{path}\" /SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS";
-            Process.Start(new ProcessStartInfo("cmd.exe", args)
-            {
-                UseShellExecute = false,
-                CreateNoWindow = true,
-                WindowStyle = ProcessWindowStyle.Hidden,
-            });
+            _pendingPath=path;
+            _pendingHash=_sha256;
             _hub.ExitApp();
         }
         catch (Exception e)
@@ -205,6 +209,19 @@ public sealed class Updater
     }
 
     /// <summary>«2.1» → «2.1.0», «2.1.1-beta» → «2.1.1»: чтобы 2.1 и 2.1.0 считались одной версией.</summary>
+    private string _pendingPath, _pendingHash;
+    public void LaunchPending()
+    {
+        if (_pendingPath==null) return;
+        using var guard = new FileStream(_pendingPath,FileMode.Open,FileAccess.Read,FileShare.Read);
+        if (!Convert.ToHexString(SHA256.HashData(guard)).Equals(_pendingHash,StringComparison.OrdinalIgnoreCase))
+            throw new IOException("Установщик изменился");
+        Process.Start(new ProcessStartInfo(_pendingPath,"/SILENT /SUPPRESSMSGBOXES /NORESTART /CLOSEAPPLICATIONS")
+        {
+            UseShellExecute=true, WorkingDirectory=Path.GetDirectoryName(_pendingPath)
+        });
+    }
+
     private static string Norm(string v)
     {
         var core = new string(v.TakeWhile(c => char.IsDigit(c) || c == '.').ToArray()).Trim('.');

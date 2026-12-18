@@ -286,8 +286,8 @@ public partial class App : Application
             _tray.Visible = false;
             _tray.Dispose();
         }
-        Hub?.Stop();
         try { if (_web != null) await _web.Stop(); } catch { }
+        if (Hub != null) await Task.Run(Hub.Stop);
         _win?.Close();
         Shutdown();
     }
@@ -295,6 +295,9 @@ public partial class App : Application
     protected override void OnExit(ExitEventArgs e)
     {
         try { _mutex?.ReleaseMutex(); } catch { }
+        _mutex?.Dispose();
+        try { Hub?.Updater.LaunchPending(); }
+        catch (Exception ex) { MessageBox.Show(ex.Message,Config.AppName); }
         base.OnExit(e);
     }
 }

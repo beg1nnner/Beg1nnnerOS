@@ -85,17 +85,6 @@ public static class Profiles
                 var src = Path.Combine(copyFrom, f);
                 if (File.Exists(src)) File.Copy(src, Path.Combine(path, f));
             }
-            var settings = Path.Combine(copyFrom, "settings.json");
-            if (File.Exists(settings))
-            {
-                // Ключи приложения Twitch можно оставить, а входы и токены сервисов — нет: это другой канал
-                var data = JsonNode.Parse(File.ReadAllText(settings));
-                data.Set("donationalerts.token", "");
-                data.Set("donationalerts.refresh_token", "");
-                data.Set("donationalerts.expires_at", 0);
-                data.Set("twitch.bot_login", "");
-                File.WriteAllText(Path.Combine(path, "settings.json"), data.ToJsonString(J.Pretty));
-            }
             var media = Path.Combine(copyFrom, "media");
             if (Directory.Exists(media))
                 foreach (var f in Directory.GetFiles(media))

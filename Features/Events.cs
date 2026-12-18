@@ -117,12 +117,12 @@ public sealed class Events
 
     public async Task Run()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             if (_queue.Count == 0)
             {
                 _signal = new TaskCompletionSource<bool>();
-                await _signal.Task;
+                await _signal.Task.WaitAsync(_hub.Health.Token);
                 continue;
             }
             var text = _queue.Dequeue();
@@ -234,7 +234,7 @@ public sealed class StreamState
 
     public async Task Run()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             if (_hub.Twitch.Streamer.Ready)
             {
@@ -242,7 +242,7 @@ public sealed class StreamState
                 catch (TwitchException e) { _hub.Log.Error($"Не удалось получить состояние эфира: {e.Message}"); }
                 catch (Exception e) { _hub.Log.Error($"Состояние эфира: {e.GetType().Name}: {e.Message}"); }
             }
-            await Task.Delay(60_000);
+            await Task.Delay(60_000,_hub.Health.Token);
         }
     }
 

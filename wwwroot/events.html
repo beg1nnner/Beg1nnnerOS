@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <title>Beg1nnnerOS — события на экране</title>
 <style>
   @font-face { font-family:"Geist"; src:url("/static/fonts/Geist.woff2") format("woff2"); font-weight:100 900; }
@@ -87,7 +88,7 @@ async function showNext() {
   const c = it.type === "reward" || it.type === "update" ? (CFG.accent || COLORS[it.type]) : (COLORS[it.type] || CFG.accent);
   const el = document.createElement("div");
   el.className = "ev"; el.style.setProperty("--c", c); el.style.setProperty("--dur", (CFG.duration || 6) + "s");
-  const head = it.user ? esc(it.user) : esc(it.title);
+  const head = it.user ? CreatorName.html(it.user,it.login) : esc(it.title);
   let text = it.text || "";
   el.innerHTML = `<div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">${ICONS[it.type] || ICONS.online}</svg></div>
     <div class="bd"><div class="kind">${esc(it.title)}</div><div class="user" data-noi18n>${head}</div>${text ? `<div class="text" data-noi18n>${esc(text)}</div>` : ""}</div><div class="bar"></div>`

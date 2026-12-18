@@ -149,6 +149,14 @@ public partial class MainWindow : Window
             var env = await CoreWebView2Environment.CreateAsync(null, Path.Combine(Config.Root, "WebView2"));
             await Web.EnsureCoreWebView2Async(env);
             var core = Web.CoreWebView2;
+            void VisibilityChanged()
+            {
+                try { core.PostWebMessageAsJson(IsVisible && WindowState != System.Windows.WindowState.Minimized
+                    ? """{"type":"visibility","visible":true}""" : """{"type":"visibility","visible":false}"""); } catch { }
+            }
+            StateChanged += (_,_) => VisibilityChanged();
+            IsVisibleChanged += (_,_) => VisibilityChanged();
+            core.NavigationCompleted += (_,_) => VisibilityChanged();
             core.Settings.IsStatusBarEnabled = false;
             core.Settings.IsZoomControlEnabled = true;
             // Внешние ссылки и вход в Twitch — в системном браузере

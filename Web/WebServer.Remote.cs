@@ -170,6 +170,7 @@ public sealed partial class WebServer
         });
         // язык интерфейса: i18n.js и словарь (без ключа — в них нет ничего личного)
         app.MapGet("/api/lang", (HttpContext c) => Json(new { ok = true, data = new { lang = L.Lang } }));
+        app.MapGet("/static/creator.js", () => Results.File(Path.Combine(Config.WebDir, "creator.js"), "text/javascript; charset=utf-8"));
         app.MapGet("/static/i18n.js", () => Results.File(Path.Combine(Config.WebDir, "i18n.js"), "text/javascript; charset=utf-8"));
         app.MapGet("/static/i18n/en.json", () => Results.File(Path.Combine(Config.WebDir, "i18n", "en.json"), "application/json; charset=utf-8"));
         app.MapGet("/api/state", R((c, b) => Ok(RemoteState())));

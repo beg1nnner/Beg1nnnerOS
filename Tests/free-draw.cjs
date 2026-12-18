@@ -1,0 +1,17 @@
+const fs = require('node:fs'), assert = require('node:assert/strict');
+const read = f => fs.readFileSync(f, 'utf8');
+const g = read('Pro/Giveaway.cs'), w = read('Features/Wheel.cs'), v = read('Features/ViewerWheel.cs');
+assert.match(g, /Tickets => 1;/);
+assert.match(g, /RandomNumberGenerator.GetInt32\(pool.Count\)/);
+assert.match(g, /StringComparer.OrdinalIgnoreCase/);
+assert.match(g, /free_only_v1/);
+for (const token of ['SubLuck','SubsOnly','RewardTitle','OnReward(','RecordWinner(']) assert.ok(!g.includes(token), token);
+for (const text of [w, v]) assert.ok(!text.includes('.OnDonation(') && !text.includes('void OnDonation('));
+assert.ok(!v.includes('RecordWinner('));
+assert.ok(!/\.(?:ViewerWheel|Wheel)\.OnDonation\(/.test(read('Features/DonationAlerts.cs')));
+assert.ok(read('Features/DonationAlerts.cs').includes('AddDonationTrack'));
+assert.match(v, /StripDonatedContributions\(st\)/);
+const panel = read('wwwroot/panel.html');
+for (const token of ['gv-luck','gv-subs','gv-reward','data-vw="giveaway"','data-vw="donation','data-s="wheel.donation']) assert.ok(!panel.includes(token), token);
+assert.match(read('Core/Config.cs'), /Version = "2\.7\.5"/);
+console.log('Free entry, equal draw, legacy migration and removed payment paths PASS');

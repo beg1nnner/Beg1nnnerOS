@@ -119,7 +119,7 @@ public sealed class Wheel
             return test ? "у колеса зрителей нет проверочного вращения — крутите его, когда сбор закрыт" : _hub.ViewerWheel.SpinRequest(w.Str("id"), source);
         var sectors = SectorsOf(w);
         if (sectors.Count < MinSectors) return $"в колесе «{w.Str("name")}» меньше {MinSectors} секторов";
-        var viewer = source is "reward" or "chat" or "donation";
+        var viewer = source is "reward" or "chat";
         if (viewer)
         {
             var now = ActionLog.Now;
@@ -145,18 +145,18 @@ public sealed class Wheel
     }
 
     /// <summary>Режим «Колесом» в розыгрыше: победитель уже выбран из полного списка участников.</summary>
-    public void SpinGiveaway(string prize, List<(string Name, int Tickets)> entries, string winner)
+    public void SpinGiveaway(string prize, List<(string Name, string Login)> entries, string winnerLogin)
     {
-        // на колесе — не больше 24 секторов: победитель плюс участники с наибольшим числом билетов, остальные случайно
-        var others = entries.Where(e => e.Name != winner).OrderByDescending(e => e.Tickets).ThenBy(_ => RandomNumberGenerator.GetInt32(1 << 30))
+        // на колесе — не больше 24 секторов: победитель и случайная выборка остальных участников
+        var others = entries.Where(e => e.Login != winnerLogin).OrderBy(_ => RandomNumberGenerator.GetInt32(1 << 30))
             .Take(MaxSectors - 1).ToList();
-        var pool = others.Append(entries.First(e => e.Name == winner)).OrderBy(_ => RandomNumberGenerator.GetInt32(1 << 30)).ToList();
-        var sectors = pool.Select((e, i) => new Sector(e.Name.Length > NameMax ? e.Name[..NameMax] : e.Name, Math.Max(1, e.Tickets),
+        var pool = others.Append(entries.First(e => e.Login == winnerLogin)).OrderBy(_ => RandomNumberGenerator.GetInt32(1 << 30)).ToList();
+        var sectors = pool.Select((e, i) => new Sector(e.Name.Length > NameMax ? e.Name[..NameMax] : e.Name, 1,
             Palette[i % Palette.Length], "none", "", "", 0)).ToList();
         var spin = new Spin
         {
             Id = ++_seq, WheelId = "giveaway", WheelName = prize, Source = "giveaway", Sectors = sectors,
-            Result = pool.FindIndex(e => e.Name == winner), Giveaway = true, Prize = prize, Ts = ActionLog.Now,
+            Result = pool.FindIndex(e => e.Login == winnerLogin), Giveaway = true, Prize = prize, Ts = ActionLog.Now,
         };
         Enqueue(spin);
         _hub.Log.Add("event", $"Розыгрыш «{prize}»: колесо из {sectors.Count} участников" + (entries.Count > sectors.Count ? $" (всего {entries.Count})" : ""));
@@ -322,17 +322,6 @@ public sealed class Wheel
         await _hub.Rewards.Complete(rewardId, redId, false);
         _hub.Log.Add("skip", $"Колесо: награда от {login} не принята — {err}");
         await _hub.Twitch.SendChat($"@{name}, {err} — баллы возвращены");
-    }
-
-    public void OnDonation(string name, double amount)
-    {
-        var d = Cfg.Obj("donation");
-        if (d == null || !d.Bool("enabled")) return;
-        var min = Math.Max(1, d.Num("min", 100));
-        if (amount < min) return;
-        if (ViewerWheel.IsViewer(Find(d.Str("wheel")))) return;   // в колесо зрителей донат идёт вкладом (ViewerWheel.OnDonation)
-        var err = Request("donation", name, "", "", d.Str("wheel"));
-        if (err != "") _hub.Log.Add("skip", $"Колесо: донат от {name} — {err}");
     }
 
     public async Task<string> OnCommand(ChatMsg msg, string args)

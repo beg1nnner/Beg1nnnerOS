@@ -365,13 +365,13 @@ public sealed class Alerts
 
     public async Task Run()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             if (Pending.Count == 0)
             {
                 _waitSince = DateTime.MinValue;
                 _wake = new TaskCompletionSource<bool>();
-                await _wake.Task;
+                await _wake.Task.WaitAsync(_hub.Health.Token);
                 continue;
             }
             if (Clients.Count == 0)

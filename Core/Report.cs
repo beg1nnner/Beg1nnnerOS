@@ -23,7 +23,7 @@ public static class Report
     {
         var dir = Environment.GetFolderPath(Environment.SpecialFolder.Desktop);
         if (string.IsNullOrEmpty(dir) || !Directory.Exists(dir)) dir = Config.Profile;
-        var path = Path.Combine(dir, $"Beg1nnnerOS-отчёт-{DateTime.Now:yyyy-MM-dd_HH-mm}.zip");
+        var path = Path.Combine(dir, $"Beg1nnnerOS-отчёт-{DateTime.Now:yyyy-MM-dd_HH-mm-ss-fff}.zip");
 
         using (var zip = ZipFile.Open(path, ZipArchiveMode.Create))
         {
@@ -100,8 +100,19 @@ public static class Report
     private static string MaskInText(string s) =>
         Regex.Replace(s, @"(?i)(oauth:|bearer\s+|token[=:]\s*|secret[=:]\s*)[A-Za-z0-9_\-\.]{12,}", "$1***");
 
-    private static void Add(ZipArchive zip, string name, string text)
+    internal static string Safe(string text)
     {
+        text = MaskInText(text);
+        text = Regex.Replace(text, @"(?i)\b(?:access_token|refresh_token|client_secret|password|api_key|tg_token|dc_webhook)\s*[=:]\s*[^\s""<>]+", "***");
+        text = Regex.Replace(text, @"(?i)https?://[^\s""<>]+|[\w.+-]+@[\w.-]+\.\w+|\b\d{6,12}:[\w-]{25,}", "***");
+        var home=Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        if (home.Length>0) text=text.Replace(home,"<home>",StringComparison.OrdinalIgnoreCase);
+        return text;
+    }
+
+    private static void Add(ZipArchive zip,string name,string text)
+    {
+        text = Safe(text);
         var e = zip.CreateEntry(name, CompressionLevel.Optimal);
         using var w = new StreamWriter(e.Open(), new UTF8Encoding(true));
         w.Write(text);

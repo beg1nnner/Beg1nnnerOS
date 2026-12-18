@@ -78,7 +78,7 @@ public sealed class EventSub
     {
         var tw = _hub.Twitch;
         var backoff = 2.0;
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             if (!tw.Streamer.Ready || tw.Streamer.ClientId == "")
             {
@@ -108,7 +108,8 @@ public sealed class EventSub
                 _hub.Log.Error($"EventSub: соединение потеряно ({e.GetType().Name}: {e.Message}). Переподключение…");
             }
             Connected = false;
-            await WaitRestart(backoff);
+            if (_hub.Health.Token.IsCancellationRequested) return;
+            await WaitRestart(backoff * (0.85 + Random.Shared.NextDouble()*0.30));
             backoff = Math.Min(backoff * 2, 60);
         }
     }
@@ -160,7 +161,7 @@ public sealed class EventSub
                         Connected = true;
                         if (_oldWs != null)
                         {
-                            try { await _oldWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None); } catch { }
+                            try { using var close = new CancellationTokenSource(2500); await _oldWs.CloseAsync(WebSocketCloseStatus.NormalClosure, "", close.Token); } catch { }
                             _oldWs.Dispose();
                             _oldWs = null;
                         }
@@ -196,7 +197,10 @@ public sealed class EventSub
                 try
                 {
                     if (ws.State == WebSocketState.Open)
-                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", CancellationToken.None);
+                    {
+                        using var close = new CancellationTokenSource(2500);
+                        await ws.CloseAsync(WebSocketCloseStatus.NormalClosure, "", close.Token);
+                    }
                 }
                 catch { }
                 ws.Dispose();

@@ -12,7 +12,7 @@ using Beg1nnnerOS.Twitch;
 namespace Beg1nnnerOS.Pro;
 
 /// <summary>
-/// Розыгрыш: участие по слову в чате или покупкой награды за баллы, шанс выше у подписчиков,
+/// Бесплатный розыгрыш: один участник — одна равная вероятность, участие только по слову в чате,
 /// честный случайный выбор (криптографический генератор), перевыбор победителя. Состояние переживает перезапуск.
 /// </summary>
 public sealed class Giveaway
@@ -23,7 +23,7 @@ public sealed class Giveaway
         public string Name = "";
         public string UserId = "";
         public bool Sub;
-        public int Tickets = 1;
+        public int Tickets => 1;
         public double Ts;
     }
 
@@ -32,14 +32,12 @@ public sealed class Giveaway
     public string Status = "idle";          // idle | open | closed
     public string Prize = "";
     public string Keyword = "";
-    public string RewardTitle = "";
-    public bool SubsOnly, FollowersOnly;
-    public int SubLuck = 1;
+    public bool FollowersOnly;
     public int WinnersWanted = 1;
     public double EndsAt;
-    public readonly Dictionary<string, Entry> Entries = new();
+    public readonly Dictionary<string, Entry> Entries = new(StringComparer.OrdinalIgnoreCase);
     public readonly List<Entry> Winners = new();
-    private readonly HashSet<string> _checking = new();
+    private readonly HashSet<string> _checking = new(StringComparer.OrdinalIgnoreCase);
 
     public Giveaway(Hub hub)
     {
@@ -50,20 +48,25 @@ public sealed class Giveaway
     private void Load()
     {
         var d = _store.Data;
+        // Старые заявки могут содержать платные или взвешенные входы. Не переносим их в новый розыгрыш.
+        if (!d.Bool("free_only_v1"))
+        {
+            if (d.Str("status", "idle") != "idle")
+                _hub.Log.Add("system", "Розыгрыш: старый сбор завершён при переходе на бесплатное участие. Начните новый сбор.");
+            Save();
+            return;
+        }
         Status = d.Str("status", "idle");
         Prize = d.Str("prize");
         Keyword = d.Str("keyword");
-        RewardTitle = d.Str("reward_title");
-        SubsOnly = d.Bool("subs_only");
         FollowersOnly = d.Bool("followers_only");
-        SubLuck = Math.Max(1, d.Int("sub_luck", 1));
         WinnersWanted = Math.Max(1, d.Int("winners_wanted", 1));
         EndsAt = d.Num("ends_at");
         foreach (var e in d.Arr("entries") ?? new JsonArray())
             Entries[e.Str("login")] = new Entry
             {
                 Login = e.Str("login"), Name = e.Str("name"), UserId = e.Str("user_id"), Sub = e.Bool("sub"),
-                Tickets = Math.Max(1, e.Int("tickets", 1)), Ts = e.Num("ts"),
+                Ts = e.Num("ts"),
             };
         foreach (var w in d.Arr("winners") ?? new JsonArray())
             if (Entries.TryGetValue(w.Str("login"), out var en)) Winners.Add(en);
@@ -81,8 +84,8 @@ public sealed class Giveaway
         foreach (var w in Winners) winners.Add(new JsonObject { ["login"] = w.Login });
         _store.Data = new JsonObject
         {
-            ["status"] = Status, ["prize"] = Prize, ["keyword"] = Keyword, ["reward_title"] = RewardTitle,
-            ["subs_only"] = SubsOnly, ["followers_only"] = FollowersOnly, ["sub_luck"] = SubLuck, ["winners"] = winners,
+            ["status"] = Status, ["prize"] = Prize, ["keyword"] = Keyword, ["free_only_v1"] = true,
+            ["followers_only"] = FollowersOnly, ["winners"] = winners,
             ["ends_at"] = EndsAt, ["entries"] = entries,
         };
         _store.Data["winners_wanted"] = WinnersWanted;
@@ -91,8 +94,8 @@ public sealed class Giveaway
 
     public object State() => new
     {
-        status = Status, prize = Prize, keyword = Keyword, reward_title = RewardTitle, subs_only = SubsOnly,
-        followers_only = FollowersOnly, sub_luck = SubLuck, winners_wanted = WinnersWanted,
+        status = Status, prize = Prize, keyword = Keyword,
+        followers_only = FollowersOnly, winners_wanted = WinnersWanted,
         ends_in = Status == "open" && EndsAt > 0 ? Math.Max(0, (int)(EndsAt - ActionLog.Now)) : 0,
         count = Entries.Count, tickets = Entries.Values.Sum(e => e.Tickets),
         entries = Entries.Values.OrderByDescending(e => e.Ts).Take(300)
@@ -107,28 +110,21 @@ public sealed class Giveaway
         var prize = b.Str("prize").Trim();
         if (prize == "") throw new UserError("Напишите, что разыгрываете — это увидят зрители", "giveaway.prize");
         var keyword = b.Str("keyword").Trim();
-        var reward = b.Str("reward_title").Trim();
-        if (keyword == "" && reward == "")
-            throw new UserError("Укажите слово для участия (например !участвую) или название награды за баллы", "giveaway.keyword");
+        if (keyword == "")
+            throw new UserError("Укажите слово для бесплатного участия (например !участвую)", "giveaway.keyword");
         if (keyword.Contains(' ')) throw new UserError("Слово для участия — одно слово без пробелов, например !участвую", "giveaway.keyword");
         Entries.Clear();
         Winners.Clear();
         Prize = prize.Length > 120 ? prize[..120] : prize;
         Keyword = keyword;
-        RewardTitle = reward;
-        SubsOnly = b.Bool("subs_only");
         FollowersOnly = b.Bool("followers_only");
-        SubLuck = Math.Max(1, Math.Min(10, b.Int("sub_luck", 1)));
         WinnersWanted = Math.Max(1, Math.Min(20, b.Int("winners", 1)));
         var minutes = Math.Max(0, Math.Min(240, b.Int("minutes", 0)));
         EndsAt = minutes > 0 ? ActionLog.Now + minutes * 60 : 0;
         Status = "open";
         Save();
-        var how = keyword != "" ? $"напишите в чат {keyword}" : $"купите награду «{reward}» за баллы";
-        if (keyword != "" && reward != "") how += $" или купите награду «{reward}»";
-        var extra = new List<string>();
-        if (SubsOnly) extra.Add("только для подписчиков");
-        else if (SubLuck > 1) extra.Add($"у подписчиков шанс ×{SubLuck}");
+        var how = $"напишите в чат {keyword}";
+        var extra = new List<string> { "бесплатное участие, равные шансы" };
         if (FollowersOnly) extra.Add("нужно быть фолловером");
         if (minutes > 0) extra.Add($"приём заявок {minutes} мин");
         _hub.Log.Add("system", $"Розыгрыш начат: {Prize}");
@@ -150,6 +146,7 @@ public sealed class Giveaway
         if (Status == "idle") throw new UserError("Сначала начните розыгрыш");
         if (Status == "open") await Close(false);
         count = count > 0 ? count : WinnersWanted;
+        var candidates = Entries.Values.Where(e => !Winners.Contains(e)).ToList();
         var picked = new List<Entry>();
         for (var i = 0; i < count; i++)
         {
@@ -163,8 +160,11 @@ public sealed class Giveaway
         if (wheel)
         {
             // «Колесом»: победитель уже выбран из полного списка; колесо его только показывает, в чат — после остановки
-            var all = Entries.Values.Select(e => (e.Name, e.Tickets)).ToList();
-            foreach (var p in picked) _hub.Wheel.SpinGiveaway(Prize, all, p.Name);
+            foreach (var p in picked)
+            {
+                _hub.Wheel.SpinGiveaway(Prize, candidates.Select(e => (e.Name, e.Login)).ToList(), p.Login);
+                candidates.Remove(p);
+            }
             _hub.Log.Add("system", $"Розыгрыш «{Prize}»: победитель выбран, показ на колесе");
             return picked;
         }
@@ -196,18 +196,6 @@ public sealed class Giveaway
         return w;
     }
 
-    /// <summary>Победитель колеса зрителей (режим «Участники», колесо привязано к розыгрышу) — записывается в этот розыгрыш.</summary>
-    public void RecordWinner(string login, string name, string userId, string wheel)
-    {
-        if (Status == "idle" || login == "") return;
-        if (!Entries.TryGetValue(login, out var e))
-            Entries[login] = e = new Entry { Login = login, Name = name, UserId = userId, Tickets = 1, Ts = ActionLog.Now };
-        if (!Winners.Contains(e)) Winners.Add(e);
-        if (Status == "open") { Status = "closed"; EndsAt = 0; }
-        Save();
-        _hub.Log.Add("event", $"Розыгрыш «{Prize}»: победитель колеса «{wheel}» — {name}");
-    }
-
     public void Finish()
     {
         Status = "idle";
@@ -220,22 +208,15 @@ public sealed class Giveaway
     private Entry PickOne()
     {
         var pool = Entries.Values.Where(e => !Winners.Contains(e)).ToList();
-        var total = pool.Sum(e => e.Tickets);
-        if (total <= 0) return null;
-        var r = RandomNumberGenerator.GetInt32(total);
-        foreach (var e in pool)
-        {
-            if (r < e.Tickets) return e;
-            r -= e.Tickets;
-        }
-        return pool[^1];
+        return pool.Count == 0 ? null : pool[RandomNumberGenerator.GetInt32(pool.Count)];
     }
 
     // ---------- участие ----------
     private async Task<bool> Add(string userId, string login, string name, bool isSub)
     {
-        if (Status != "open" || Entries.ContainsKey(login) || _checking.Contains(login)) return false;
-        if (SubsOnly && !isSub) return false;
+        login = login.Trim();
+        if (Status != "open" || login == "" || Entries.ContainsKey(login) || _checking.Contains(login)) return false;
+        if (userId != "" && Entries.Values.Any(e => e.UserId == userId)) return false;
         _checking.Add(login);
         try
         {
@@ -251,10 +232,10 @@ public sealed class Giveaway
                 }
                 catch (TwitchException e) { _hub.Log.Add("skip", $"Розыгрыш: не удалось проверить фоллов {login}: {e.Reason}"); }
             }
-            if (Status != "open") return false;
+            if (Status != "open" || (userId != "" && Entries.Values.Any(e => e.UserId == userId))) return false;
             Entries[login] = new Entry
             {
-                Login = login, Name = name, UserId = userId, Sub = isSub, Tickets = isSub ? SubLuck : 1, Ts = ActionLog.Now,
+                Login = login, Name = name, UserId = userId, Sub = isSub, Ts = ActionLog.Now,
             };
             Save();
             return true;
@@ -268,21 +249,6 @@ public sealed class Giveaway
         if (!string.Equals(msg.Text.Trim(), Keyword, StringComparison.OrdinalIgnoreCase)) return false;
         await Add(msg.UserId, msg.Login, msg.Name, msg.IsSub);
         return true;   // слово участия не считается командой и не переводится
-    }
-
-    public async Task<bool> OnReward(JsonNode ev)
-    {
-        if (Status != "open" || RewardTitle == "") return false;
-        if (!string.Equals(ev.Str("reward.title").Trim(), RewardTitle, StringComparison.OrdinalIgnoreCase)) return false;
-        var uid = ev.Str("user_id");
-        var sub = false;
-        if (SubsOnly || SubLuck > 1)
-        {
-            try { sub = await _hub.Twitch.IsSubscriber(uid); }
-            catch (TwitchException) { }
-        }
-        await Add(uid, ev.Str("user_login"), ev.Str("user_name"), sub);
-        return true;
     }
 
     /// <summary>Автозакрытие приёма заявок по таймеру и выбор победителей.</summary>

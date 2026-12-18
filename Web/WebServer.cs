@@ -37,7 +37,7 @@ public sealed partial class WebServer
     private static readonly string[] Sections =
         { "server", "twitch", "chat", "autopost", "music", "overlay", "alerts", "events", "chat_overlay", "yandex", "donationalerts", "tools", "hotkeys", "ui", "pro", "announce", "votes", "mod", "captions", "wheel" };
 
-    public WebServer(Hub hub) { _hub = hub; }
+    public WebServer(Hub hub) { _hub = hub; TrimCovers(); }
 
     // ---------- ответы ----------
     private static IResult Json(object obj, int status = 200) =>
@@ -190,6 +190,7 @@ public sealed partial class WebServer
         MapPro(app);
 
         // состояние и журнал
+        app.MapGet("/api/diagnostics", H((c,b) => Ok(_hub.Health.State())));
         app.MapGet("/api/state", H((c, b) => Ok(StateObj())));
         app.MapGet("/ws/state", (RequestDelegate)WsState);
 
@@ -467,6 +468,11 @@ public sealed partial class WebServer
             _hub.Stats.Music(_hub.Stream.Key, "manual", "ok", "", "Стример", t.Title);
             return Ok(null, new() { ["message"] = text });
         }));
+        app.MapGet("/api/music/liked", H((c,b) => Ok(new { items = _hub.Music.LikedItems, total = _hub.Music.LikedItems.Count })));
+        app.MapDelete("/api/music/liked/{vid}", H((c,b) => {
+            _hub.Music.Unlike(Route(c,"vid"));
+            return Ok();
+        }));
         app.MapPost("/api/music/{action}", H(async (c, b) => await MusicAction(Route(c, "action"), b)));
 
         // МедиаАлерты
@@ -586,20 +592,20 @@ public sealed partial class WebServer
 
         // резервные копии
         app.MapGet("/api/backups", H((c, b) => Ok(Backup.List())));
-        app.MapPost("/api/backups", H((c, b) => Ok(Backup.Create())));
+        app.MapPost("/api/backups", H(async (c, b) => Ok(await Backup.CreateAsync())));
         // перенос настроек одним файлом (без ключей и входов — их на новом компьютере нужно ввести заново)
-        app.MapGet("/api/settings/export", H((c, b) =>
+        app.MapGet("/api/settings/export", H(async (c, b) =>
         {
-            var name = Backup.Create("export");
-            var bytes = File.ReadAllBytes(Path.Combine(Config.BackupDir, name));
-            return Results.File(bytes, "application/zip", $"Beg1nnnerOS-settings-{DateTime.Now:yyyy-MM-dd}.zip");
+            var name = await Backup.CreateAsync("export");
+            return Results.File(Path.Combine(Config.BackupDir,name), "application/zip", $"Beg1nnnerOS-settings-{DateTime.Now:yyyy-MM-dd}.zip");
         }));
         app.MapPost("/api/settings/import", D(ImportSettings));
-        app.MapPost("/api/backups/restore", H((c, b) =>
+        app.MapPost("/api/backups/restore", H(async (c, b) =>
         {
             if (_hub.Stream.Live) throw new UserError("Восстановление доступно вне активной трансляции");
-            Backup.Restore(b.Str("name"));
-            return Ok(null, new() { ["message"] = "Копия восстановлена. Перезапустите приложение." });
+            await Backup.Restore(b.Str("name"),()=>!_hub.Stream.Live);
+            _ = Task.Delay(800).ContinueWith(_ => _hub.RestartApp());
+            return Ok(null, new() { ["message"] = "Копия восстановлена. Программа перезапускается." });
         }));
     }
 
@@ -640,162 +646,6 @@ public sealed partial class WebServer
                    $"<div style='text-align:center'><h2 style='color:{color}'>{(good ? "Готово" : "Не получилось")}</h2>" +
                    $"<p>{WebUtility.HtmlEncode(text)}</p><p style='opacity:.6'>Это окно можно закрыть и вернуться в Beg1nnnerOS.</p></div>";
         return Results.Content(html, "text/html; charset=utf-8");
-    }
-
-    // ---------- настройки ----------
-    private IResult GetSettings()
-    {
-        var s = (JsonObject)_hub.S.DeepClone();
-        foreach (var (sec, key) in Secrets)
-        {
-            var o = s.Obj(sec);
-            o["has_" + key] = o.Str(key) != "";
-            o[key] = "";
-        }
-        var tw = s.Obj("twitch");
-        tw["has_secret"] = tw.Bool("has_client_secret");
-        tw.Remove("has_client_secret");
-        var tr = s.Obj("tools.translate");
-        tr["has_api_key"] = tr.Str("api_key") != "";
-        tr["api_key"] = "";
-        var cloud = s.Obj("pro.cloud");
-        cloud["has_password"] = cloud.Str("password") != "";
-        cloud["password"] = "";
-        var events = new JsonObject();
-        foreach (var e in Config.EventTypes)
-        {
-            var vars = new JsonArray();
-            foreach (var v in e.Vars) vars.Add(v);
-            events[e.Key] = new JsonObject { ["title"] = e.Title, ["vars"] = vars, ["screen_default"] = Config.ScreenByDefault(e.Key) };
-        }
-        var actions = new JsonObject();
-        foreach (var kv in Hotkeys.Actions) actions[kv.Key] = kv.Value.Title;
-        return Ok(s, new()
-        {
-            ["devices"] = Player.Devices(), ["access"] = Commands.Access, ["hotkey_actions"] = actions, ["event_types"] = events,
-        });
-    }
-
-    private IResult SaveSettings(JsonNode body)
-    {
-        var data = _hub.S;
-        var oldPort = data.Int("server.port");
-        var oldDa = _hub.Donations.Token;
-        string RewardsSig() => data["music"]["rewards"].ToJsonString() + data.Str("music.rewards_enabled") + data.Str("alerts.enabled")
-                               + string.Join(";", _hub.Wheel.RewardsWanted()) + _hub.ViewerWheel.RewardsSig();
-        var oldRewards = RewardsSig();
-        foreach (var sec in Sections)
-        {
-            if (body[sec] is not JsonObject incoming) continue;
-            var nw = (JsonObject)J.DeepMerge(data[sec], incoming);
-            foreach (var (ssec, key) in Secrets)
-            {
-                if (ssec != sec) continue;
-                nw.Remove("has_" + key);
-                nw.Remove("has_secret");
-                if (incoming.Str(key).Trim() == "") nw[key] = data.Obj(sec).Str(key);   // пустое поле сохраняет прежнее
-                nw[key] = nw.Str(key).Trim();
-            }
-            switch (sec)
-            {
-                case "twitch":
-                    nw["client_id"] = nw.Str("client_id").Trim();
-                    TwitchClient.CheckKeys(nw.Str("client_id"), nw.Str("client_secret"));
-                    nw["bot_login"] = nw.Str("bot_login").Trim().TrimStart('@').ToLowerInvariant();
-                    if (nw.Str("sender") != "streamer" && nw.Str("sender") != "bot") throw new UserError("Неизвестный отправитель");
-                    break;
-                case "music":
-                    ValidateMusic(nw);
-                    nw["order_sound_volume"] = Math.Max(0, Math.Min(100, nw.Int("order_sound_volume", 50)));
-                    if (nw.Str("output") is not ("app" or "obs")) nw["output"] = "app";
-                    nw["normalize_target"] = Math.Max(-24, Math.Min(-8, nw.Num("normalize_target", -14)));
-                    if (!Chime.Styles.ContainsKey(nw.Str("order_sound_style"))) nw["order_sound_style"] = "bell";
-                    if (nw.Str("search_first") != "youtube" && nw.Str("search_first") != "yandex") throw new UserError("Неизвестный источник поиска");
-                    if (nw.Str("play_mode", "auto") is not ("auto" or "manual")) nw["play_mode"] = "auto";
-                    nw["donation_music_min"] = Math.Max(0, Math.Min(1_000_000, nw.Int("donation_music_min", 100)));
-                    nw["repeat_minutes"] = Math.Max(0, Math.Min(1440, nw.Int("repeat_minutes", 30)));
-                    nw["cache_mb"] = Math.Max(0, Math.Min(100_000, nw.Int("cache_mb", 2048)));
-                    break;
-                case "chat_overlay":
-                    nw["font_size"] = Math.Max(10, Math.Min(72, nw.Int("font_size", 20) == 0 ? 20 : nw.Int("font_size", 20)));
-                    nw["max_messages"] = Math.Max(1, Math.Min(60, nw.Int("max_messages", 20) == 0 ? 20 : nw.Int("max_messages", 20)));
-                    nw["fade_sec"] = Math.Max(0, Math.Min(600, nw.Int("fade_sec", 0)));
-                    if (nw["hidden_users"] is JsonValue)
-                    {
-                        var users = new JsonArray();
-                        foreach (var u in nw.Str("hidden_users").Split('\n').Select(x => x.Trim()).Where(x => x != "")) users.Add(u);
-                        nw["hidden_users"] = users;
-                    }
-                    break;
-                case "events":
-                    nw["interval_sec"] = Math.Max(1, Math.Min(60, nw.Int("interval_sec", 3)));
-                    nw["gift_merge_sec"] = Math.Max(0, Math.Min(30, nw.Int("gift_merge_sec", 5)));
-                    if (nw.Obj("screen") is JsonObject sc)
-                    {
-                        sc["duration"] = Math.Max(2, Math.Min(30, sc.Int("duration", 6)));
-                        sc["size"] = Math.Max(50, Math.Min(200, sc.Int("size", 100)));
-                        if (sc.Str("position") is not ("top" or "center" or "bottom")) sc["position"] = "top";
-                        if (!System.Text.RegularExpressions.Regex.IsMatch(sc.Str("accent"), "^#[0-9a-fA-F]{6}$")) sc["accent"] = "#8b5cf6";
-                    }
-                    break;
-                case "server":
-                    var port = WholeNumber(nw["port"]);
-                    if (port == null || port < 1024 || port > 65535)
-                        throw RangeError("server.port", "Порт панели", 1024, 65535, nw["port"]);
-                    if (port == Config.CallbackPort)
-                        throw new UserError("«Порт панели»: 4343 занят входом в Twitch — выберите другой, например 8080", "server.port");
-                    nw["port"] = port.Value;
-                    break;
-                case "hotkeys":
-                    foreach (var k in Hotkeys.Actions.Keys)
-                        if (nw.Str(k) != "") nw[k] = Hotkeys.Normalize(nw.Str(k));
-                    break;
-                case "tools":
-                    var tr = nw.Obj("translate");
-                    tr.Remove("has_api_key");
-                    if (incoming.Str("translate.api_key").Trim() == "") tr["api_key"] = data.Str("tools.translate.api_key");
-                    tr["source"] = tr.Str("source", "auto").Trim().ToLowerInvariant() is var src && src != "" ? src : "auto";
-                    tr["target"] = tr.Str("target", "ru").Trim().ToLowerInvariant() is var dst && dst != "" ? dst : "ru";
-                    nw.Obj("shazam")["interval"] = Math.Max(0, Math.Min(60, nw.Int("shazam.interval", 5)));
-                    break;
-                case "ui":
-                    if (nw.Str("close_action") is not ("ask" or "tray" or "exit")) nw["close_action"] = "ask";
-                    if (nw.Str("language") is not ("ru" or "en")) nw["language"] = "ru";
-                    break;
-                case "pro":
-                    ValidatePro(nw, incoming, data.Obj("pro"));
-                    break;
-                case "wheel":
-                    ValidateWheel(nw);
-                    break;
-            }
-            data[sec] = nw;
-        }
-        if (body["music"] is JsonObject)
-        {
-            var seen = new Dictionary<string, string>();
-            foreach (var kv in data.Obj("music.rewards"))
-            {
-                var low = kv.Value.Str("title").Trim().ToLowerInvariant();
-                if (seen.TryGetValue(low, out var other))
-                    throw new UserError($"Награды «{RewardNames[other]}» и «{RewardNames.GetValueOrDefault(kv.Key, kv.Key)}» называются одинаково — " +
-                                        "в Twitch у каждой награды должно быть своё название", $"music.rewards.{kv.Key}.title");
-                seen[low] = kv.Key;
-                var alert = _hub.Alerts.Items.FirstOrDefault(a => a.Str("reward_title").ToLowerInvariant() == low);
-                if (alert != null)
-                    throw new UserError($"Название «{kv.Value.Str("title")}» уже занято наградой МедиаАлерта «{alert.Str("name")}» — придумайте другое",
-                                        $"music.rewards.{kv.Key}.title");
-            }
-        }
-        _hub.Settings.Save();
-        _hub.ApplyLanguage();
-        _hub.Music.ApplySettings();
-        if (body["captions"] != null) _hub.Captions.Apply();
-        if (_hub.Donations.Token != oldDa) _hub.Donations.Restart();
-        if (body["twitch"] is JsonObject && _hub.Twitch.Streamer.Ready) _hub.EventSub.Restart();
-        if (body["hotkeys"] is JsonObject) _hub.ApplyHotkeys();
-        if (RewardsSig() != oldRewards) _hub.Rewards.ScheduleSync();
-        return Ok(null, new() { ["restart_required"] = data.Int("server.port") != oldPort });
     }
 
     /// <summary>Настройки колеса зрителей: награды (до трёх), шаблоны, таймер сбора, вращение, защита.</summary>
@@ -927,6 +777,12 @@ public sealed partial class WebServer
         var m = _hub.Music;
         switch (action)
         {
+            case "like":
+            {
+                var (liked,message) = b.Str("vid") == "" ? m.ToggleLikeCurrent() :
+                    m.ToggleLike(b.Str("vid"),b.Str("title"),b.Str("url"),b.Str("source"),b.Int("duration"),b.Str("requester"));
+                return Ok(new { liked, message });
+            }
             case "pause":
                 return Ok(null, new() { ["paused"] = m.TogglePause() });
             case "play":
@@ -945,7 +801,7 @@ public sealed partial class WebServer
                 m.Move(b.Str("id"), b.Int("delta"));
                 break;
             case "clear":
-                return Ok(null, new() { ["refunded"] = m.ClearQueue() });
+                return Ok(null, new() { ["pending"] = m.ClearQueue(), ["refunded"] = 0 });
             case "cache":   // занято / лимит кэша музыки
             {
                 var (used, limit) = m.CacheInfo();
@@ -995,41 +851,6 @@ public sealed partial class WebServer
         catch (Exception e) { return Fail($"Не удалось загрузить файл: {e.Message}", 500); }
     }
 
-    private readonly Dictionary<string, (byte[] Data, string Type)> _covers = new();
-    private readonly Queue<string> _coverOrder = new();
-
-    private async Task<IResult> CoverProxy(HttpContext c)
-    {
-        var u = c.Request.Query["u"].ToString();
-        if (!Uri.TryCreate(u, UriKind.Absolute, out var uri) || uri.Scheme != "https" ||
-            !(uri.Host == "i.ytimg.com" || uri.Host.EndsWith(".yandex.net") || uri.Host == "avatars.yandex.net"))
-            return Results.BadRequest();
-        (byte[] Data, string Type) hit;
-        lock (_covers) _covers.TryGetValue(u, out hit);
-        if (hit.Data == null)
-        {
-            try
-            {
-                using var resp = await _hub.Http.GetAsync(uri, System.Net.Http.HttpCompletionOption.ResponseHeadersRead, c.RequestAborted);
-                if (!resp.IsSuccessStatusCode) return Results.NotFound();
-                var type = resp.Content.Headers.ContentType?.MediaType ?? "image/jpeg";
-                if (!type.StartsWith("image/")) return Results.NotFound();
-                if ((resp.Content.Headers.ContentLength ?? 0) > 2_000_000) return Results.NotFound();
-                var data = await resp.Content.ReadAsByteArrayAsync(c.RequestAborted);
-                if (data.Length > 2_000_000) return Results.NotFound();
-                hit = (data, type);
-                lock (_covers)
-                {
-                    if (!_covers.ContainsKey(u)) { _covers[u] = hit; _coverOrder.Enqueue(u); }
-                    while (_coverOrder.Count > 60) _covers.Remove(_coverOrder.Dequeue());
-                }
-            }
-            catch { return Results.NotFound(); }
-        }
-        c.Response.Headers["Cache-Control"] = "private, max-age=86400";
-        return Results.Bytes(hit.Data, hit.Type);
-    }
-
     private object Precheck()
     {
         double freeGb = -1;
@@ -1054,67 +875,18 @@ public sealed partial class WebServer
         };
     }
 
-    private object StateObj() => new
-    {
-        version = Config.Version, ready = _hub.Readiness(), music = _hub.Music.State(),
-        next_timer = _hub.Timers.NextInfo(), paused_events = _hub.Events.Paused, stream_safe = _hub.S.Bool("ui.stream_safe"), voice = _hub.Voice.Last(), models = _hub.Models.Brief(), support_url = Config.SupportUrl,
-        alerts = new { pending = _hub.Alerts.Pending.Count, current = _hub.Alerts.Current, volume = _hub.S.Int("alerts.volume", 80) },
-        port = Port, ui_theme = _hub.S.Str("ui.theme", "studio"),
-        update = _hub.Updater.State(),
-    };
-
-    /// <summary>
-    /// Мгновенные обновления панели и док-панели: состояние отправляется сразу, как только что-то изменилось
-    /// (проверка каждые 250 мс), вместо опроса /api/state раз в полторы секунды.
-    /// </summary>
-    private async Task WsState(HttpContext ctx)
-    {
-        if (!ctx.WebSockets.IsWebSocketRequest)
-        {
-            ctx.Response.StatusCode = 400;
-            return;
-        }
-        using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
-        var ct = ctx.RequestAborted;
-        var reader = Task.Run(async () =>
-        {
-            var buf = new byte[256];
-            try
-            {
-                while (ws.State == WebSocketState.Open)
-                {
-                    var r = await ws.ReceiveAsync(new ArraySegment<byte>(buf), ct);
-                    if (r.MessageType == WebSocketMessageType.Close) break;
-                }
-            }
-            catch { }
-        });
-        var last = "";
-        try
-        {
-            while (ws.State == WebSocketState.Open && !reader.IsCompleted && !ct.IsCancellationRequested)
-            {
-                var json = await _hub.Loop.CallSync(() => new JsonObject { ["ok"] = true, ["data"] = J.From(StateObj()) }.ToJsonString(J.Options));
-                if (json != last)
-                {
-                    last = json;
-                    await ws.SendAsync(new ArraySegment<byte>(Encoding.UTF8.GetBytes(json)), WebSocketMessageType.Text, true, ct);
-                }
-                await Task.Delay(250, ct);
-            }
-        }
-        catch { }
-    }
-
     private async Task<IResult> ImportSettings(HttpContext ctx)
     {
         try
         {
-            var form = await ctx.Request.ReadFormAsync();
+            const long max = 200L * 1024 * 1024;
+            var size = ctx.Features.Get<IHttpMaxRequestBodySizeFeature>();
+            if (size is { IsReadOnly: false }) size.MaxRequestBodySize = max + 1024 * 1024;
+            var form = await new FormFeature(ctx.Request, new FormOptions { MultipartBodyLengthLimit = max }).ReadFormAsync(ctx.RequestAborted);
             var file = form.Files.GetFile("file");
             if (file == null) return Fail("Файл не передан");
-            if (file.Length > 200L * 1024 * 1024) return Fail("Файл слишком большой");
-            var name = $"backup-{DateTime.Now:yyyyMMdd-HHmmss}-import.zip";
+            if (file.Length > max) return Fail("Максимальный размер архива 200 МиБ", 413);
+            var name = $"backup-{DateTime.Now:yyyyMMdd-HHmmss}-import-{Guid.NewGuid():N}.zip";
             var path = Path.Combine(Config.BackupDir, name);
             await using (var fs = File.Create(path)) await file.CopyToAsync(fs);
             try
@@ -1127,16 +899,17 @@ public sealed partial class WebServer
                 File.Delete(path);
                 return Fail("Это не файл настроек Beg1nnnerOS — выберите файл, сохранённый кнопкой «Экспорт»");
             }
-            await _hub.Loop.CallSync(() =>
+            await _hub.Loop.Run(async () =>
             {
                 if (_hub.Stream.Live) throw new UserError("Перенос настроек доступен вне активной трансляции");
-                Backup.Restore(name);
-                return true;
+                await Backup.Restore(name,()=>!_hub.Stream.Live);
             });
             _ = Task.Delay(800).ContinueWith(_ => _hub.RestartApp());
             return Ok(null, new() { ["message"] = "Настройки перенесены. Программа перезапускается…" });
         }
         catch (UserError e) { return Fail(e.Message); }
+        catch (InvalidDataException) { return Fail("Проверьте формат архива и размер до 200 МиБ"); }
+        catch (BadHttpRequestException e) when (e.StatusCode == 413) { return Fail("Максимальный размер архива 200 МиБ", 413); }
         catch (Exception e) { return Fail($"Не удалось перенести настройки: {e.Message}", 500); }
     }
 

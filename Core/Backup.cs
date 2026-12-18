@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
+using System.Threading.Tasks;
 using System.Text.Json.Nodes;
 using Beg1nnnerOS.Twitch;
 
@@ -12,48 +13,98 @@ namespace Beg1nnnerOS.Core;
 public static class Backup
 {
     private static readonly string[] ConfigFiles = { "settings.json", "commands.json", "timers.json", "alerts.json" };
-    private static readonly (string Sec, string Key)[] Secrets =
+    internal static readonly (string Sec, string Key)[] Secrets =
         { ("twitch", "client_secret"), ("yandex", "token"), ("donationalerts", "token"), ("donationalerts", "client_secret"),
           ("donationalerts", "refresh_token"), ("announce", "tg_token"), ("announce", "dc_webhook"), ("tools", "translate.api_key"), ("pro", "cloud.password") };
 
-    private static void ClearSecrets(JsonNode settings)
+    internal static void ClearSecrets(JsonNode settings)
     {
         foreach (var (sec, key) in Secrets)
             if (settings?[sec] is JsonObject o && o.At(key) != null) o.Set(key, "");
     }
 
-    public static string Create(string reason = "manual")
+    internal static bool Busy;
+    internal static Dictionary<string,string> Snapshot(IEnumerable<string> names)
     {
-        var name = $"backup-{DateTime.Now:yyyyMMdd-HHmmss}-{reason}.zip";
-        var used = new HashSet<string>();
+        var snapshot = new Dictionary<string,string>();
+        foreach (var name in names)
+        {
+            var path = Path.Combine(Config.Profile,name);
+            if (File.Exists(path)) snapshot[name] = File.ReadAllText(path);
+        }
+        return snapshot;
+    }
+
+    public static async Task<string> CreateAsync(string reason="manual")
+    {
+        if (Busy || RestoreBatch.Frozen) throw new UserError("Копирование уже выполняется или нужен перезапуск");
+        Busy = true;
         try
         {
-            var alerts = JsonNode.Parse(File.ReadAllText(Path.Combine(Config.Profile, "alerts.json")));
-            foreach (var a in alerts?["items"] as JsonArray ?? new JsonArray())
-                foreach (var f in new[] { a.Str("media"), a.Str("sound") })
-                    if (f != "") used.Add(f);
+            var snapshot = Snapshot(ConfigFiles);
+            return await Task.Run(()=>Pack(reason,snapshot));
         }
-        catch { }
-        using var zip = ZipFile.Open(Path.Combine(Config.BackupDir, name), ZipArchiveMode.Create);
-        foreach (var f in ConfigFiles)
+        finally { Busy = false; }
+    }
+
+    internal static async Task RestoreAsync(string reason,Action<RestoreBatch> prepare,Func<bool> canApply)
+    {
+        if (Busy || RestoreBatch.Frozen) throw new UserError("Копирование уже выполняется или нужен перезапуск");
+        Busy = true;
+        try
         {
-            var p = Path.Combine(Config.Profile, f);
-            if (!File.Exists(p)) continue;
-            if (f == "settings.json")
+            using var batch = new RestoreBatch();
+            var snapshot = Snapshot(ConfigFiles);
+            var watched = ConfigFiles.Concat(new[]{"tokens.json","bot_tokens.json"}).ToArray();
+            var initial = Snapshot(watched);
+            await Task.Run(() => { prepare(batch); Pack(reason,snapshot); });
+            var current = Snapshot(watched);
+            if (!canApply() || current.Count != initial.Count || !current.All(kv=>initial.TryGetValue(kv.Key,out var value) && kv.Value == value))
+                throw new UserError("Профиль изменился во время восстановления. Повторите операцию.");
+            batch.Apply();
+        }
+        finally { Busy = false; }
+    }
+
+    private static string Pack(string reason,Dictionary<string,string> snapshot)
+    {
+        var name = $"backup-{DateTime.Now:yyyyMMdd-HHmmss}-{reason}-{Guid.NewGuid():N}.zip";
+        var used = new HashSet<string>();
+        var dest = Path.Combine(Config.BackupDir,name);
+        try
+        {
+            using (var zip = ZipFile.Open(dest+".tmp", ZipArchiveMode.Create))
             {
-                var data = JsonNode.Parse(File.ReadAllText(p));
-                ClearSecrets(data);   // секреты в копию не входят
-                using var w = new StreamWriter(zip.CreateEntry(f).Open());
-                w.Write(data.ToJsonString(J.Pretty));
+                foreach (var (f,text) in snapshot)
+                {
+                    var data = JsonNode.Parse(text);
+                    if (f == "settings.json") ClearSecrets(data);
+                    if (f == "alerts.json")
+                        foreach (var a in data?["items"] as JsonArray ?? new JsonArray())
+                            foreach (var media in new[] {a.Str("media"),a.Str("sound")})
+                                if (media != "") used.Add(media);
+                    using var writer = new StreamWriter(zip.CreateEntry(f).Open());
+                    writer.Write(data.ToJsonString(J.Pretty));
+                }
+                foreach (var m in used)
+                {
+                    var p = Path.Combine(Config.MediaDir, m);
+                    if (File.Exists(p)) zip.CreateEntryFromFile(p, "media/" + m);
+                }
             }
-            else zip.CreateEntryFromFile(p, f);
+            File.Move(dest+".tmp",dest);
+            // Only rotate automatically generated checkpoints.
+            try
+            {
+                var auto = new DirectoryInfo(Config.BackupDir).GetFiles("backup-*.zip")
+                    .Where(x=>x.Name.Contains("-before-") || x.Name.Contains("-automatic-"))
+                    .OrderByDescending(x=>x.LastWriteTimeUtc);
+                foreach (var old in auto.Skip(10)) old.Delete();
+            }
+            catch (IOException) { } catch (UnauthorizedAccessException) { }
+            return name;
         }
-        foreach (var m in used)
-        {
-            var p = Path.Combine(Config.MediaDir, m);
-            if (File.Exists(p)) zip.CreateEntryFromFile(p, "media/" + m);
-        }
-        return name;
+        finally { if (File.Exists(dest+".tmp")) File.Delete(dest+".tmp"); }
     }
 
     public static List<object> List() =>
@@ -61,35 +112,36 @@ public static class Backup
             .Select(f => (object)new { name = f.Name, size = f.Length, ts = new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeSeconds() })
             .ToList();
 
-    public static void Restore(string name)
+    public static Task Restore(string name,Func<bool> canApply)
     {
         var path = Path.Combine(Config.BackupDir, Path.GetFileName(name));
         if (!File.Exists(path)) throw new UserError("Копия не найдена");
-        Create("before-restore");
-        using var zip = ZipFile.OpenRead(path);
-        foreach (var e in zip.Entries)
+        return RestoreAsync("before-restore",batch =>
         {
-            if (ConfigFiles.Contains(e.FullName))
+            using var zip = ZipFile.OpenRead(path);
+            foreach (var e in zip.Entries)
             {
-                using var r = new StreamReader(e.Open());
-                var text = r.ReadToEnd();
-                if (e.FullName == "settings.json")
+                if (ConfigFiles.Contains(e.FullName))
                 {
-                    // Секреты текущего профиля сохраняются
-                    var data = JsonNode.Parse(text);
-                    try
+                    using var r = new StreamReader(e.Open());
+                    var text = r.ReadToEnd();
+                    if (e.FullName == "settings.json")
                     {
-                        var cur = JsonNode.Parse(File.ReadAllText(Path.Combine(Config.Profile, "settings.json")));
-                        foreach (var (sec, key) in Secrets)
-                            if (data?[sec] is JsonObject o) o.Set(key, J.AsStr(cur?[sec]?.At(key)));
+                        // Секреты текущего профиля сохраняются
+                        var data = JsonNode.Parse(text);
+                        {
+                            var local = Path.Combine(Config.Profile, "settings.json");
+                            var cur = File.Exists(local) ? JsonNode.Parse(ProfileSecrets.Portable(local,File.ReadAllText(local))) : new JsonObject();
+                            foreach (var (sec, key) in Secrets)
+                                if (data?[sec] is JsonObject || cur?[sec]?.At(key) != null) data.Set(sec+"."+key, J.AsStr(cur?[sec]?.At(key)));
+                        }
+                        text = data.ToJsonString(J.Pretty);
                     }
-                    catch { }
-                    text = data.ToJsonString(J.Pretty);
+                    batch.Json(e.FullName, text);
                 }
-                File.WriteAllText(Path.Combine(Config.Profile, e.FullName), text);
+                else if (e.FullName.StartsWith("media/") && e.Name != "" && !e.FullName[6..].Contains('/'))
+                    batch.Media(e);
             }
-            else if (e.FullName.StartsWith("media/") && e.Name != "" && !e.FullName[6..].Contains('/'))
-                e.ExtractToFile(Path.Combine(Config.MediaDir, e.Name), true);
-        }
+        },canApply);
     }
 }

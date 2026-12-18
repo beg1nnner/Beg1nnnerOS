@@ -10,7 +10,7 @@ public sealed record EventType(string Key, string Title, string[] Vars, string T
 public static class Config
 {
     public const string AppName = "Beg1nnnerOS";
-    public const string Version = "2.7.4";
+    public const string Version = "2.7.5";
     /// <summary>Адрес «Поблагодарить разработчика» — единственное место; панель получает его в /state.</summary>
     public const string SupportUrl = "https://www.donationalerts.com/r/beginner24";
     public const string RedirectUri = "http://localhost:4343/callback";
@@ -114,7 +114,6 @@ public static class Config
       "wheel": {"active": "main", "spin_sec": 6, "hold_sec": 5, "sound": true, "volume": 60, "theme": "studio", "show_title": true,
                 "chat_result": true, "chat_template": "🎡 {user} крутит колесо «{wheel}»: выпало «{result}»!",
                 "cooldown": 10, "per_user_limit": 0, "queue_max": 20,
-                "donation": {"enabled": false, "min": 100, "wheel": ""},
                 "wheels": [{"id": "main", "name": "Колесо фортуны", "reward": {"enabled": false, "title": "Крутить колесо фортуны", "cost": 500},
                   "sectors": [
                     {"name": "Удача!", "weight": 2, "color": "#8b5cf6", "action": "none"},
@@ -184,12 +183,11 @@ public static class Config
       "hotkeys": {"enabled": false, "pause_music": "ctrl+alt+p", "skip": "ctrl+alt+right",
                   "stop_alerts": "ctrl+alt+backspace", "pause_events": "ctrl+alt+n",
                   "like_track": "ctrl+alt+l", "captions_toggle": "ctrl+alt+s", "stream_safe": "ctrl+alt+h", "wheel_spin": ""},
-      "ui": {"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
+      "ui": {"performance":"standard","compact":false,"pinned_fields":[],"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
       "pro": {
         "themes": [],
         "cloud": {"enabled": false, "folder": "", "include_secrets": false, "password": "", "auto": true},
-        "giveaway": {"prize": "", "keyword": "!участвую", "reward_title": "", "minutes": 0, "subs_only": false,
-                     "followers_only": false, "sub_luck": 1, "winners": 1}
+        "giveaway": {"prize": "", "keyword": "!участвую", "minutes": 0, "followers_only": false, "winners": 1}
       }
     }
     """;

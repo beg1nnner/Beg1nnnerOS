@@ -6,6 +6,7 @@ name: Release
 on:
   push:
     tags: ['v*']
+    branches: ['release/2.7.5']
   workflow_dispatch:
 
 permissions:
@@ -20,6 +21,21 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Verify panel and free draws
+        shell: pwsh
+        run: |
+          foreach ($script in @('check-web','startup','panel','settings','performance','creator','free-draw')) {
+            node "Tests/$script.cjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+
+      - name: Regression tests
+        run: dotnet test Tests/Regression.csproj -c Release
 
       - name: Номер версии
         shell: pwsh
@@ -51,9 +67,19 @@ jobs:
           $notes = if ($m.Success) { $m.Groups[1].Value.Trim() } else { "Beg1nnnerOS $env:VERSION" }
           Set-Content -Path release-notes.md -Value $notes -Encoding utf8
 
+      - name: Source archive
+        shell: pwsh
+        run: |
+          git archive --format=zip "--prefix=Beg1nnnerOS-$env:VERSION/" "--output=Beg1nnnerOS-$env:VERSION-source.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
       - uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ env.VERSION }}
           name: Beg1nnnerOS ${{ env.VERSION }}
           body_path: release-notes.md
-          files: installer/Output/Beg1nnnerOS-Setup-${{ env.VERSION }}.exe
+          target_commitish: ${{ github.sha }}
+          fail_on_unmatched_files: true
+          files: |
+            installer/Output/Beg1nnnerOS-Setup-${{ env.VERSION }}.exe
+            Beg1nnnerOS-${{ env.VERSION }}-source.zip

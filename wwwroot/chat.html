@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <link rel="icon" href="/static/favicon.png">
 <title>Beg1nnnerOS — чат</title>
 <style>
@@ -170,7 +171,8 @@ function render(m) {
   if (!visible(m)) return;
   const el = document.createElement("div");
   el.className = "msg"; el.dataset.id = m.id; el.dataset.user = m.user_id || "";
-  const color = m.color || colorFor(m.login);
+  const creator = CreatorName.is(m.name,m.login);
+  const color = creator ? CreatorName.gold : m.color || colorFor(m.login);
   el.style.setProperty("--uc", color);
   const head = document.createElement("span"); head.className = "head";
   if (cfg.show_badges && m.badges && m.badges.length) {
@@ -179,13 +181,14 @@ function render(m) {
     head.appendChild(b);
   }
   const name = document.createElement("span"); name.className = "name"; name.textContent = m.name || m.login; name.style.color = color;
+  if (creator) { head.classList.add("b1-head"); name.innerHTML=CreatorName.html(m.name,m.login); }
   head.appendChild(name);
   const sep = document.createElement("span"); sep.className = "sep"; sep.textContent = ":";
   head.appendChild(sep);
   const body = document.createElement("span"); body.className = "body text";
   for (const f of m.fragments || [{t: "text", text: m.text || ""}]) {
     if (f.t === "emote") appendEmote(body, f.url, f.name, false);
-    else if (f.t === "mention") { const s = document.createElement("span"); s.className = "mention"; s.textContent = f.text; body.appendChild(s); }
+    else if (f.t === "mention") { const s = document.createElement("span"); s.className = "mention"; s.innerHTML = CreatorName.html(f.text, f.login); body.appendChild(s); }
     else renderText(body, f.text || "");
   }
   el.append(head, " ", body);

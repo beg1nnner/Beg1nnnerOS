@@ -230,8 +230,8 @@
       overlay: {hide_sec: 20, show_points: true}};
   }
   function giveaway() {
-    return {status: "open", prize: L("Игра на выбор", "A game of your choice"), keyword: "!join", reward_title: "", subs_only: false, followers_only: true,
-      sub_luck: 1, winners_wanted: 1, ends_in: 245, count: 6, tickets: 6,
+    return {status: "open", prize: L("Игра на выбор", "A game of your choice"), keyword: "!join", followers_only: true,
+      winners_wanted: 1, ends_in: 245, count: 6, tickets: 6,
       entries: VIEWERS.slice(0, 6).map((v, i) => ({login: v.toLowerCase(), name: v, sub: i % 3 === 0, tickets: 1})), winners: []};
   }
   function streams() {
@@ -349,6 +349,7 @@
   window.demoApi = demoApi;
   window.demoStart = async function () {
     if (D.on) return;
+    cancelPanelSave();
     D.on = true; D.t0 = now(); D.notifs = NOTIFS.length;
     D.sec = (document.querySelector("main > section:not(.hidden)") || {id: "p-live"}).id.slice(2);
     banner(true);
@@ -360,6 +361,7 @@
   };
   window.demoStop = async function () {
     if (!D.on) return;
+    cancelPanelSave();
     D.on = false;
     banner(false);
     // центр уведомлений — без сообщений, появившихся в примере

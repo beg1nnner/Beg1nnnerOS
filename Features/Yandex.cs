@@ -139,13 +139,13 @@ public sealed class YandexMusic
             var track = item?["track"] ?? item;
             if (track == null || track.Str("id") == "") continue;
             var t = Info(track);
-            if (t.Title != "" && t.Available) result.Add(t);
+            if (t.Available) result.Add(t);
         }
         if (result.Count == 0) throw new YandexException("в плейлисте нет доступных треков (проверьте доступность плейлиста и токен Яндекс Музыки)");
 
         // В ответе /playlist/{uuid} часто приходят сокращённые TrackShort без albums/coverUri.
         // Догружаем полные карточки треков через /tracks пакетами и дополняем обложки.
-        var missing = result.Where(t => t.Cover == "").Select(t => t.Id).Distinct().ToList();
+        var missing = result.Where(t => t.Cover == "" || t.Title == "").Select(t => t.Id).Distinct().ToList();
         for (var offset = 0; offset < missing.Count; offset += 50)
         {
             var batch = missing.Skip(offset).Take(50).ToList();
@@ -159,16 +159,26 @@ public sealed class YandexMusic
                     }));
                 if (full is not JsonArray fullTracks) continue;
                 var byId = fullTracks.OfType<JsonNode>().Select(Info)
-                    .Where(t => t.Id != "" && t.Cover != "").GroupBy(t => t.Id).ToDictionary(g => g.Key, g => g.First().Cover);
+                    .Where(t => t.Id != "").GroupBy(t => t.Id).ToDictionary(g => g.Key, g => g.First());
                 for (var i = 0; i < result.Count; i++)
-                    if (result[i].Cover == "" && byId.TryGetValue(result[i].Id, out var cover))
-                        result[i] = result[i] with { Cover = cover };
+                    if (byId.TryGetValue(result[i].Id, out var fullTrack))
+                    {
+                        var old = result[i];
+                        result[i] = fullTrack with {
+                            Title = fullTrack.Title == "" ? old.Title : fullTrack.Title,
+                            Cover = fullTrack.Cover == "" ? old.Cover : fullTrack.Cover,
+                            Artists = fullTrack.Artists == "" ? old.Artists : fullTrack.Artists,
+                            Duration = fullTrack.Duration <= 0 ? old.Duration : fullTrack.Duration
+                        };
+                    }
             }
             catch
             {
                 // Обложки необязательны для воспроизведения; не прерываем загрузку плейлиста.
             }
         }
+        result.RemoveAll(t => !t.Available || string.IsNullOrWhiteSpace(t.Title));
+        if (result.Count == 0) throw new YandexException("в плейлисте нет доступных треков");
         return result;
     }
 

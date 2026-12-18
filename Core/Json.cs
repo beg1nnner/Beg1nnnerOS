@@ -231,24 +231,44 @@ public sealed class JsonStore
         try
         {
             if (File.Exists(Path))
-                raw = JsonNode.Parse(File.ReadAllText(Path));
+                raw = JsonNode.Parse(File.ReadAllText(Path)) as JsonObject ?? throw new InvalidDataException();
         }
-        catch (Exception)
+        catch (Exception e) when (e is JsonException or InvalidDataException)
         {
             try { File.Move(Path, Path + ".broken-" + DateTimeOffset.UtcNow.ToUnixTimeSeconds()); } catch { }
             raw = null;
+            if (System.IO.Path.GetFileName(Path)=="settings.json" && File.Exists(Path+".previous"))
+                {
+                    raw=JsonNode.Parse(File.ReadAllText(Path+".previous")) as JsonObject ?? throw new InvalidDataException();
+                    File.Copy(Path+".previous",Path,true);
+                }
         }
+        // Decrypt outside the malformed JSON handler. A different Windows account must never reset a profile.
+        if (raw != null && ProfileSecrets.Transform(Path,raw,false)) Commit((JsonObject)raw);
         return (JsonObject)J.DeepMerge(_defaults, raw);
     }
 
     public void Reload() => Data = Load();
 
-    public void Save()
+    public void Save() => Commit(Data);
+
+    public void Commit(JsonObject candidate)
     {
+        if (RestoreBatch.Frozen && RestoreBatch.Protected(Path)) throw new IOException("Перезапустите программу после восстановления");
         var dir = System.IO.Path.GetDirectoryName(Path);
         if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
         var tmp = Path + ".tmp";
-        File.WriteAllText(tmp, Data.ToJsonString(J.Pretty));
+        File.WriteAllText(tmp, ProfileSecrets.Encode(Path,candidate));
+        if (System.IO.Path.GetFileName(Path)=="settings.json" && File.Exists(Path))
+        {
+            // Previous snapshots are protected too, including migration of legacy plain fields.
+            var old=JsonNode.Parse(File.ReadAllText(Path)) as JsonObject ?? throw new InvalidDataException();
+            ProfileSecrets.Transform(Path,old,false);
+            var prior=Path+".previous";
+            File.WriteAllText(prior+".tmp",ProfileSecrets.Encode(Path,old));
+            File.Move(prior+".tmp",prior,true);
+        }
         File.Move(tmp, Path, true);
+        Data = candidate;
     }
 }

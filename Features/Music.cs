@@ -73,7 +73,7 @@ public sealed class ResolveException : Exception
 }
 
 /// <summary>Музыка: поиск (YouTube / Яндекс / Spotify), очередь с приоритетами, локальный плеер.</summary>
-public sealed class Music
+public sealed partial class Music
 {
     private static readonly Regex YtRe = new(@"^https?://(www\.|m\.|music\.)?(youtube\.com|youtu\.be)/", RegexOptions.IgnoreCase);
     private static readonly Regex SpotifyRe = new(@"^https?://open\.spotify\.com/(intl-[\w-]+/)?track/", RegexOptions.IgnoreCase);
@@ -157,7 +157,7 @@ public sealed class Music
             if (arr[i].Str("vid") == vid)
             {
                 arr.RemoveAt(i);
-                Liked.Save();
+                Liked.Save(); _fbVersion++; _fbOrder.Clear();
                 _fbOrder.Remove(vid);
                 _hub.Log.Add("music", $"♡ Убран из понравившихся: {title}");
                 return (false, $"«{title}» убран из резервного плейлиста");
@@ -168,7 +168,7 @@ public sealed class Music
             ["vid"] = vid, ["title"] = title, ["url"] = url ?? "", ["source"] = source ?? "youtube",
             ["duration"] = duration, ["requester"] = requester ?? "", ["ts"] = ActionLog.Now,
         });
-        Liked.Save();
+        Liked.Save(); _fbVersion++; _fbOrder.Clear();
         _fbBad.Remove(vid);
         _hub.Log.Add("music", $"♥ Понравился: {title} — добавлен в резервный плейлист");
         if (Current == null && Queue.Count == 0) Wake();   // тишина — резервный плейлист может начать играть
@@ -182,7 +182,7 @@ public sealed class Music
     {
         var arr = LikedItems;
         for (var i = arr.Count - 1; i >= 0; i--) if (arr[i].Str("vid") == vid) arr.RemoveAt(i);
-        Liked.Save();
+        Liked.Save(); _fbVersion++; _fbOrder.Clear();
         _fbOrder.Remove(vid);
     }
 
@@ -325,12 +325,13 @@ public sealed class Music
         TrimCache();
         LoadLoudness();
         RestoreQueue();
+        _hub.Rewards.ResumePayments();
         _ = ObsWatch();
         _ = PersistLoop();
         _ = CrossfadeWatch();
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
-            await _wake.Task;
+            await _wake.Task.WaitAsync(_hub.Health.Token);
             _wake = new TaskCompletionSource<bool>();
             if (Current == null && Queue.Count > 0 &&
                 (Cfg.Str("play_mode", "auto") != "manual" || _manualStartRequested))
@@ -343,6 +344,7 @@ public sealed class Music
                 // Заказанная очередь закончилась — возвращаем тот же резервный трек с сохранённой позиции.
                 var resume = _suspendedFallback;
                 _suspendedFallback = null;
+                _fbVersion++;
                 if (FallbackOn)
                 {
                     Queue.Insert(0, resume);
@@ -351,498 +353,6 @@ public sealed class Music
             }
             else if (Current == null && Queue.Count == 0 && FallbackOn) await PlayFallback();
         }
-    }
-
-    // ---------- сохранение очереди (на случай вылета или перезапуска) ----------
-    private static string QueueFile => Path.Combine(Config.Profile, "queue.json");
-    private string _savedSig = "";
-    private double _savedPos = -1;
-
-    private static JsonObject TrackJson(Track t, double pos = 0) => new()
-    {
-        ["vid"] = t.Vid, ["title"] = t.Title, ["url"] = t.PageUrl, ["duration"] = t.Duration, ["requester"] = t.Requester,
-        ["login"] = t.Login, ["priority"] = t.Priority, ["source"] = t.Source, ["views"] = t.Views,
-        ["reward_id"] = t.Redemption?.RewardId ?? "", ["redemption_id"] = t.Redemption?.RedemptionId ?? "",
-        ["cost"] = t.Redemption?.Cost ?? 0, ["pay"] = t.Pay, ["position"] = Math.Round(pos, 1), ["cover"] = t.Cover,
-        ["artist"] = t.Artist, ["channel"] = t.Channel,
-    };
-
-    private static Track TrackFrom(JsonNode n) => new()
-    {
-        Vid = n.Str("vid"), Title = n.Str("title"), PageUrl = n.Str("url"), Duration = n.Int("duration"),
-        Requester = n.Str("requester"), Login = n.Str("login"), Priority = n.Int("priority"), Source = n.Str("source", "youtube"),
-        Views = (long)n.Num("views", -1), ResumeAt = n.Num("position"), Cover = n.Str("cover"),
-        Redemption = n.Str("redemption_id") != "" ? (n.Str("reward_id"), n.Str("redemption_id"), n.Int("cost")) : null,
-        // до 2.7.1 покупка подтверждалась сразу при заказе — сохранённые без состояния считаем подтверждёнными
-        Pay = n.Str("redemption_id") == "" ? "" : n.Str("pay", "done"),
-        Artist = n.Str("artist"), Channel = n.Str("channel"),
-    };
-
-    /// <summary>Записывает очередь и текущий трек. Заказы резервного плейлиста не сохраняются — они и так вернутся.</summary>
-    public void SaveQueue(bool force = false)
-    {
-        try
-        {
-            var cur = Current != null && !Current.Fallback ? Current : null;
-            var queue = Queue.Where(t => !t.Fallback).ToList();
-            var sig = (cur?.Id ?? "") + ":" + cur?.Pay + "|" + string.Join(",", queue.Select(t => t.Id + ":" + t.Priority + ":" + t.Pay)) + "|" + _recent.Count;
-            var pos = cur == null ? 0 : Loading ? cur.ResumeAt : Position;   // пока трек грузится, плеер ещё не на нём
-            // очередь не менялась — позицию текущего трека обновляем раз в 10 секунд
-            if (!force && sig == _savedSig && (cur == null || Math.Abs(pos - _savedPos) < 10)) return;
-            var js = new JsonObject
-            {
-                ["saved"] = ActionLog.Now,
-                ["current"] = cur != null ? TrackJson(cur, pos) : null,
-                ["queue"] = new JsonArray(queue.Select(t => (JsonNode)TrackJson(t)).ToArray()),
-                ["recent"] = new JsonArray(_recent.Select(r => (JsonNode)new JsonObject
-                {
-                    ["vid"] = r.Vid, ["keys"] = string.Join("\n", r.Keys), ["ts"] = r.Ts, ["order"] = r.Order,
-                }).ToArray()),
-            };
-            var tmp = QueueFile + ".tmp";
-            File.WriteAllText(tmp, js.ToJsonString());
-            File.Move(tmp, QueueFile, true);
-            _savedSig = sig; _savedPos = pos;
-        }
-        catch (Exception e) { _hub.Log.Add("skip", "Сохранение очереди: " + e.Message); }
-    }
-
-    private async Task PersistLoop()
-    {
-        while (true)
-        {
-            await Task.Delay(TimeSpan.FromSeconds(2));
-            SaveQueue();
-        }
-    }
-
-    /// <summary>При запуске: возвращает очередь и недоигранный трек (если сохранены не больше N часов назад).</summary>
-    private void RestoreQueue()
-    {
-        try
-        {
-            if (!File.Exists(QueueFile)) return;
-            var js = JsonNode.Parse(File.ReadAllText(QueueFile));
-            // недавно сыгранные заказы — для защиты от повторов (переживают перезапуск независимо от восстановления очереди)
-            foreach (var r in js["recent"] as JsonArray ?? new JsonArray())
-                if (ActionLog.Now - r.Num("ts") < 24 * 3600)
-                    _recent.Add(new RecentPlay(r.Str("vid"), r.Str("keys").Split('\n', StringSplitOptions.RemoveEmptyEntries).ToHashSet(), r.Num("ts"), r.Bool("order")));
-            var age = ActionLog.Now - js.Num("saved");
-            var maxH = Math.Clamp(Cfg.Int("restore_hours", 12), 1, 168);
-            var skipRestore = !Cfg.Bool("restore_queue", true) || age > maxH * 3600;
-            if (skipRestore)
-            {
-                // очередь не возвращаем — баллы за неподтверждённые заказы возвращаем зрителям
-                var saved = new List<Track>();
-                if (js["current"] is JsonObject c0 && c0.Str("vid") != "") saved.Add(TrackFrom(c0));
-                foreach (var n in js["queue"] as JsonArray ?? new JsonArray()) if (n.Str("vid") != "") saved.Add(TrackFrom(n));
-                var pending = saved.Where(t => t.Pay == "pending").ToList();
-                if (saved.Count > 0 && Cfg.Bool("restore_queue", true))
-                    _hub.Log.Add("music", $"Старая очередь (сохранена {(int)(age / 3600)} ч назад) не восстановлена — больше {maxH} ч");
-                if (pending.Count > 0)
-                {
-                    RefundMany(pending, "очередь не восстановлена после перезапуска программы");
-                    SaveQueue(true);
-                }
-                return;
-            }
-            var restored = new List<Track>();
-            if (js["current"] is JsonObject c && c.Str("vid") != "") restored.Add(TrackFrom(c));
-            foreach (var n in js["queue"] as JsonArray ?? new JsonArray())
-                if (n.Str("vid") != "") { var t = TrackFrom(n); t.ResumeAt = 0; restored.Add(t); }
-            if (restored.Count == 0) return;
-            Queue.InsertRange(0, restored);
-            var first = restored[0];
-            var resume = first.ResumeAt > 3 ? $", «{first.Title}» продолжится с {(int)first.ResumeAt / 60}:{(int)first.ResumeAt % 60:00}" : "";
-            _hub.Log.Add("music", $"Очередь восстановлена после перезапуска: {restored.Count} {(restored.Count == 1 ? "трек" : restored.Count < 5 ? "трека" : "треков")}{resume}");
-            RestoredInfo = $"Очередь восстановлена: {restored.Count} тр.";
-            RestoredAt = ActionLog.Now;
-            Wake();
-        }
-        catch (Exception e) { _hub.Log.Add("skip", "Восстановление очереди: " + e.Message); }
-    }
-
-    public string RestoredInfo = "";
-    public double RestoredAt;
-
-    // ---------- баллы: списываются только за сыгранный трек ----------
-    // Покупка остаётся на Twitch «ожидающей», пока трек не отыграл 30 секунд (или не закончился раньше).
-    // Пока она не подтверждена, баллы можно вернуть: трек не загрузился, его убрали, отменили или заблокировали.
-    public const double PaySeconds = 30;
-
-    /// <summary>Подтверждает покупку (баллы списаны окончательно). Повторный вызов ничего не делает.</summary>
-    public void ConfirmPay(Track t)
-    {
-        if (t?.Redemption == null || t.Pay != "pending") return;
-        t.Pay = "done";
-        SaveQueue(true);
-        var (rid, redId, cost) = t.Redemption.Value;
-        try { _hub.Stats.Music(_hub.Stream.Key, "paid", "ok", t.Login, t.Requester, t.Title, cost); } catch { }
-        _ = _hub.Rewards.Settle(rid, redId, true, t.Requester, t.Title, cost);
-    }
-
-    /// <summary>Возвращает баллы за заказ, если покупка ещё не подтверждена. tell — написать зрителю в чат.</summary>
-    public bool RefundPay(Track t, string reason, bool tell = true)
-    {
-        if (t?.Redemption == null || t.Pay != "pending") return false;
-        t.Pay = "refunded";
-        SaveQueue(true);
-        var (rid, redId, cost) = t.Redemption.Value;
-        try { _hub.Stats.Music(_hub.Stream.Key, "refund", "refunded", t.Login, t.Requester, t.Title, cost); } catch { }
-        _hub.Log.Add("music", $"Баллы возвращены {t.Requester} за «{t.Title}» ({cost}): {reason}");
-        _ = _hub.Rewards.Settle(rid, redId, false, t.Requester, t.Title, cost);
-        if (tell && t.Requester != "" && Cfg.Bool("chat_errors", true))
-            _ = SayChat($"@{t.Requester}, {reason}: «{Short(t.Title, 60)}». Баллы возвращены");
-        return true;
-    }
-
-    /// <summary>Несколько возвратов сразу (очистка очереди) — одно общее сообщение в чат.</summary>
-    public int RefundMany(IEnumerable<Track> tracks, string reason)
-    {
-        var done = tracks.Where(t => RefundPay(t, reason, false)).ToList();
-        if (done.Count > 0 && Cfg.Bool("chat_errors", true))
-        {
-            var who = string.Join(", ", done.Select(t => "@" + t.Requester).Distinct().Take(15));
-            _ = SayChat($"{char.ToUpper(reason[0])}{reason[1..]} — баллы возвращены: {who}");
-        }
-        return done.Count;
-    }
-
-    private async Task SayChat(string text)
-    {
-        try { await _hub.Twitch.SendChat(text); }
-        catch (Exception e) { _hub.Log.Add("skip", $"Не удалось написать в чат: {e.Message}"); }
-    }
-
-    /// <summary>Трек перестал играть: что делать с покупкой зависит от того, кто и когда его остановил.</summary>
-    private void SettleOnStop(Track t, SkipBy by)
-    {
-        if (t?.Pay != "pending") return;
-        var pos = Loading && Current == t ? 0 : Position;
-        if (by == SkipBy.Block) RefundPay(t, "трек заблокирован");
-        else if (by == SkipBy.Staff && pos < PaySeconds && Cfg.Bool("refund_early_skip", true)) RefundPay(t, "стример пропустил трек");
-        else ConfirmPay(t);   // голосование, «Пропуск» другого зрителя, сам заказчик, больше 30 секунд
-    }
-
-    // ---------- защита от повторов ----------
-    public sealed record RecentPlay(string Vid, HashSet<string> Keys, double Ts, bool Order);
-    private readonly List<RecentPlay> _recent = new();
-
-    private static readonly Regex Variant = new(
-        @"\b(live|концерт\w*|лайв|remix|rmx|ремикс|cover|кавер|acoustic|акусти\w*|slowed|замедл\w*|sped\s+up|speed\s+up|ускор\w*|nightcore|найткор|reverb|instrumental|минус|karaoke|караоке)\b",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    private static string NormText(string s) =>
-        Regex.Replace((s ?? "").ToLowerInvariant().Replace('ё', 'е'), @"[^\p{L}\p{N}]+", " ").Trim();
-
-    /// <summary>
-    /// Ключи «исполнитель — название» для сравнения: без «(Official Video)» и знаков, «ё» → «е».
-    /// Концертная версия, ремикс, кавер и т. п. дают другой ключ — это не повтор оригинала.
-    /// </summary>
-    public static HashSet<string> RepeatKeys(Track t)
-    {
-        var keys = new HashSet<string>();
-        var clean = CleanTitle(t.Title);
-        var title = NormText(clean);
-        var variants = string.Join(",", Variant.Matches(title).Select(m => m.Value.Length > 4 ? m.Value[..4] : m.Value).Distinct().OrderBy(x => x));
-        void Add(string k) { if (k.Length >= 4) keys.Add(k + "|" + variants); }
-        if (TitleArtist.IsMatch(clean)) Add(title);   // в названии уже есть исполнитель
-        var artist = t.Artist != "" ? t.Artist : Regex.Replace(t.Channel ?? "", @"\s*-\s*Topic$", "", RegexOptions.IgnoreCase);
-        if (artist != "" && !title.StartsWith(NormText(artist))) Add(NormText(artist) + " " + title);
-        if (keys.Count == 0) Add(title);
-        return keys;
-    }
-
-    private bool SameTrack(Track a, string vid, HashSet<string> keys) => vid != "" && a.Vid == vid || keys.Overlaps(RepeatKeys(a));
-
-    /// <summary>Причина отказа, если этот трек играет, уже стоит в очереди или играл недавно; иначе null.</summary>
-    public string RepeatReason(Track t) => RepeatReason(t.Vid, RepeatKeys(t));
-
-    public string RepeatReason(string vid, HashSet<string> keys)
-    {
-        if (Current != null && SameTrack(Current, vid, keys)) return "этот трек уже играет";
-        var i = Queue.FindIndex(x => !x.Fallback && SameTrack(x, vid, keys));
-        if (i >= 0) return $"этот трек уже в очереди (№{i + 1})";
-        var mins = Math.Clamp(Cfg.Int("repeat_minutes", 30), 0, 1440);
-        if (mins > 0)
-        {
-            var r = _recent.LastOrDefault(x => x.Order && ActionLog.Now - x.Ts < mins * 60 && (vid != "" && x.Vid == vid || x.Keys.Overlaps(keys)));
-            if (r != null)
-            {
-                var ago = Math.Max(1, (int)Math.Round((ActionLog.Now - r.Ts) / 60));
-                return $"этот трек играл {ago} {L.Pl(ago, "минуту", "минуты", "минут")} назад, закажите его позже";
-            }
-        }
-        return null;
-    }
-
-    public static bool IsRepeatText(string text) => text.StartsWith("этот трек уже") || text.StartsWith("этот трек играл");
-
-    private void RememberPlayed(Track t)
-    {
-        _recent.Add(new RecentPlay(t.Vid, RepeatKeys(t), ActionLog.Now, !t.Fallback && t.Login != ""));
-        _recent.RemoveAll(x => ActionLog.Now - x.Ts > 24 * 3600);
-        if (_recent.Count > 500) _recent.RemoveRange(0, _recent.Count - 500);
-    }
-
-    // ---------- кэш звуковых файлов ----------
-    /// <summary>Готовый файл трека в кэше (не пустой) или null.</summary>
-    private static string CachedFile(string vid)
-    {
-        if (string.IsNullOrEmpty(vid)) return null;
-        try
-        {
-            var name = vid.StartsWith("ym:") ? "ym_" + vid[3..] + ".mp3" : null;
-            if (name != null) { var p = Path.Combine(Config.CacheDir, name); return File.Exists(p) && new FileInfo(p).Length > 0 ? p : null; }
-            return Directory.GetFiles(Config.CacheDir, $"yt_{vid}.*").FirstOrDefault(f => !f.EndsWith(".part") && !f.EndsWith(".ytdl") && new FileInfo(f).Length > 0);
-        }
-        catch { return null; }
-    }
-
-    private static void Touch(string path)
-    {
-        try { File.SetLastWriteTimeUtc(path, DateTime.UtcNow); } catch { }
-    }
-
-    private static string VidOfFile(string name)
-    {
-        var n = Path.GetFileNameWithoutExtension(name);
-        return n.StartsWith("yt_") ? n[3..] : n.StartsWith("ym_") ? "ym:" + n[3..] : "";
-    }
-
-    private static IEnumerable<FileInfo> AudioFiles()
-    {
-        try { return new DirectoryInfo(Config.CacheDir).GetFiles().Where(f => f.Name.StartsWith("yt_") || f.Name.StartsWith("ym_")).ToList(); }
-        catch { return Array.Empty<FileInfo>(); }
-    }
-
-    /// <summary>
-    /// Кэш музыки не больше заданного объёма: сначала уходят давно не игравшие файлы, последними — треки из
-    /// понравившихся и резервного плейлиста. Лимит 0 — как раньше: удаляются файлы старше суток.
-    /// </summary>
-    private void TrimCache()
-    {
-        try
-        {
-            var inUse = new HashSet<string>(Queue.Select(q => q.Vid));
-            if (Current != null) inUse.Add(Current.Vid);
-            foreach (var k in _downloads.Where(p => !p.Value.IsCompleted).Select(p => p.Key)) inUse.Add(k);
-            var files = AudioFiles().Where(f => !inUse.Contains(VidOfFile(f.Name))).ToList();
-            var limitMb = Math.Max(0, Cfg.Int("cache_mb", 2048));
-            if (limitMb == 0)
-            {
-                foreach (var f in files) if (f.LastWriteTimeUtc < DateTime.UtcNow.AddDays(-1)) { try { f.Delete(); } catch { } }
-                return;
-            }
-            var total = AudioFiles().Sum(f => f.Length);
-            var limit = limitMb * 1024L * 1024;
-            if (total <= limit) return;
-            var keep = new HashSet<string>(LikedItems.Select(x => x.Str("vid")).Concat(_fbList.Select(t => t.Vid)));
-            foreach (var f in files.OrderBy(f => keep.Contains(VidOfFile(f.Name)) ? 1 : 0).ThenBy(f => f.LastWriteTimeUtc))
-            {
-                if (total <= limit) break;
-                try { var len = f.Length; f.Delete(); total -= len; _downloads.Remove(VidOfFile(f.Name)); } catch { }
-            }
-        }
-        catch (Exception e) { _hub.Log.Add("skip", "Кэш музыки: " + e.Message); }
-    }
-
-    public (long Used, long Limit) CacheInfo() => (AudioFiles().Sum(f => f.Length), Math.Max(0, Cfg.Int("cache_mb", 2048)) * 1024L * 1024);
-
-    /// <summary>«Очистить»: удаляет все файлы кэша, кроме играющего, стоящих в очереди и скачиваемых.</summary>
-    public long ClearCache()
-    {
-        var inUse = new HashSet<string>(Queue.Select(q => q.Vid));
-        if (Current != null) inUse.Add(Current.Vid);
-        foreach (var k in _downloads.Where(p => !p.Value.IsCompleted).Select(p => p.Key)) inUse.Add(k);
-        long freed = 0;
-        foreach (var f in AudioFiles().Where(f => !inUse.Contains(VidOfFile(f.Name))))
-        {
-            try { var len = f.Length; f.Delete(); freed += len; _downloads.Remove(VidOfFile(f.Name)); } catch { }
-        }
-        _hub.Log.Add("music", $"Кэш музыки очищен: освобождено {freed / 1048576.0:0.#} МБ");
-        return freed;
-    }
-
-    /// <summary>Убирает отменённую загрузку: процесс yt-dlp завершается, недокачанный файл удаляется.</summary>
-    private void ForgetDownload(Track t)
-    {
-        if (t == null || t.Vid == "") return;
-        if (Current?.Vid == t.Vid || Queue.Any(q => q.Vid == t.Vid)) return;   // этот же трек ещё нужен
-        if (_downloads.TryGetValue(t.Vid, out var task) && !task.IsCompleted)
-        {
-            t.Job?.Cancel();
-            _downloads.Remove(t.Vid);
-        }
-    }
-
-    // ---------- резервный плейлист ----------
-    private List<Track> _fbList = new();
-    private List<Track> _ymFbList = new();
-    private string _fbUrl = "", _ymFbUrl = "";
-    private bool _manualStartRequested;
-    // Резервный трек временно приостанавливается на время заказанной очереди.
-    // После её завершения он возобновляется с сохранённой позиции.
-    private Track _suspendedFallback;
-    private DateTime _fbLoaded = DateTime.MinValue, _ymFbLoaded = DateTime.MinValue, _fbPauseUntil = DateTime.MinValue;
-    private readonly List<string> _fbOrder = new();
-    private readonly HashSet<string> _fbBad = new();
-    private int _fbFails;
-    public string FallbackStatus { get; private set; } = "выключен";
-
-    private bool FallbackOn =>
-        (Cfg.Bool("fallback_enabled") && Cfg.Str("fallback_url").Trim() != "") ||
-        (Cfg.Bool("yandex_fallback_enabled") && Cfg.Str("yandex_fallback_url").Trim() != "") ||
-        (Cfg.Bool("fallback_enabled") && LikedInFallback);
-
-    /// <summary>Загружает резервные плейлисты YouTube и Яндекс Музыки независимо друг от друга.</summary>
-    public async Task<int> LoadFallback(bool force = false)
-    {
-        var ytUrl = Cfg.Str("fallback_url").Trim();
-        var ymUrl = Cfg.Str("yandex_fallback_url").Trim();
-        var errors = new List<string>();
-        if (force || ytUrl != _fbUrl || (ytUrl != "" && (_fbList.Count == 0 || DateTime.UtcNow - _fbLoaded >= TimeSpan.FromHours(6))))
-        {
-            _fbList = new();
-            _fbUrl = ytUrl;
-            if (ytUrl != "" && Cfg.Bool("fallback_enabled"))
-            {
-                try
-                {
-                    var list = await _hub.YtDlp.Playlist(ytUrl);
-                    var maxSec = Cfg.Int("max_duration_min", 8) * 60;
-                    _fbList = list.Where(t => t.Duration <= 0 || t.Duration <= Math.Max(maxSec, 900)).ToList();
-                    _fbLoaded = DateTime.UtcNow;
-                }
-                catch (Exception e) { errors.Add("YouTube: " + Reason(e)); }
-            }
-        }
-        if (force || ymUrl != _ymFbUrl || (ymUrl != "" && (_ymFbList.Count == 0 || DateTime.UtcNow - _ymFbLoaded >= TimeSpan.FromHours(6))))
-        {
-            _ymFbList = new();
-            _ymFbUrl = ymUrl;
-            if (ymUrl != "" && Cfg.Bool("yandex_fallback_enabled"))
-            {
-                try
-                {
-                    var list = await _hub.Yandex.Playlist(ymUrl);
-                    _ymFbList = list.Select(y => new Track
-                    {
-                        Vid = "ym:" + y.Id, Title = y.Title, PageUrl = y.Url, Duration = y.Duration,
-                        Source = "yandex", Artist = y.Artists, Cover = y.Cover,
-                    }).ToList();
-                    _ymFbLoaded = DateTime.UtcNow;
-                }
-                catch (Exception e) { _ymFbLoaded = DateTime.UtcNow; errors.Add("Яндекс Музыка: " + Reason(e)); }
-            }
-        }
-        _fbOrder.Clear();
-        var count = _fbList.Count + _ymFbList.Count;
-        FallbackStatus = count > 0 ? $"{count} треков (YouTube: {_fbList.Count}, Яндекс: {_ymFbList.Count})"
-            : LikedInFallback ? $"{LikedItems.Count} понравившихся" : "ссылки не указаны или плейлисты пусты";
-        if (errors.Count > 0) FallbackStatus += " · " + string.Join("; ", errors);
-        _hub.Log.Add(count > 0 ? "music" : "skip", "Резервные плейлисты: " + FallbackStatus);
-        return count;
-    }
-
-    /// <summary>Ближайшие треки резервного плейлиста (для панели).</summary>
-    public List<object> UpcomingFallback(int n)
-    {
-        var pool = FallbackPool();
-        var liked = new HashSet<string>(LikedItems.Select(x => x.Str("vid")));
-        var ids = _fbOrder.Where(pool.ContainsKey).Take(n).ToList();
-        if (ids.Count < n) ids.AddRange(pool.Keys.Where(v => !ids.Contains(v) && !_fbBad.Contains(v)).Take(n - ids.Count));
-        return ids.Select(v => (object)new { title = pool[v].Title, duration = pool[v].Duration, liked = liked.Contains(v) && !_fbList.Any(t => t.Vid == v) }).ToList();
-    }
-
-    private Dictionary<string, Track> FallbackPool()
-    {
-        var pool = new Dictionary<string, Track>();
-        foreach (var t in _fbList) pool.TryAdd(t.Vid, t);
-        foreach (var t in _ymFbList) pool.TryAdd(t.Vid, t);
-        if (LikedInFallback)
-            foreach (var x in LikedItems)
-                pool.TryAdd(x.Str("vid"), new Track
-                {
-                    Vid = x.Str("vid"), Title = x.Str("title"), PageUrl = x.Str("url"), Duration = x.Int("duration"),
-                    Source = x.Str("source", "youtube"),
-                });
-        return pool;
-    }
-
-    private Track NextFallback()
-    {
-        // общий пул: плейлист YouTube + понравившиеся треки (без повторов)
-        var pool = FallbackPool();
-        _fbOrder.RemoveAll(v => !pool.ContainsKey(v));
-        if (_fbOrder.Count == 0)
-        {
-            var ids = pool.Keys.Where(v => !_fbBad.Contains(v)).ToList();
-            if (Cfg.Bool("fallback_shuffle", true)) ids = ids.OrderBy(_ => Random.Shared.Next()).ToList();
-            _fbOrder.AddRange(ids);
-        }
-        if (_fbOrder.Count == 0) return null;
-        // не ставим трек, который играл или был заказан за последние N минут, если в плейлисте есть другие
-        var mins = Math.Clamp(Cfg.Int("repeat_minutes", 30), 0, 1440);
-        var idx = 0;
-        if (mins > 0)
-        {
-            var recent = _recent.Where(x => ActionLog.Now - x.Ts < mins * 60).ToList();
-            var cands = recent.Count == 0 ? -1 : _fbOrder.FindIndex(v => !recent.Any(r => r.Vid == v || r.Keys.Overlaps(RepeatKeys(pool[v]))));
-            if (cands > 0) idx = cands;
-        }
-        var vid = _fbOrder[idx];
-        _fbOrder.RemoveAt(idx);
-        var src = pool[vid];
-        return new Track
-        {
-            Vid = src.Vid, Title = src.Title, PageUrl = src.PageUrl, Duration = src.Duration, Source = src.Source,
-            Requester = "", Login = "", Fallback = true,
-        };
-    }
-
-    private async Task PlayFallback()
-    {
-        if (DateTime.UtcNow < _fbPauseUntil) { _ = WakeLater(_fbPauseUntil - DateTime.UtcNow); return; }
-        try { await LoadFallback(); }
-        catch { _fbPauseUntil = DateTime.UtcNow.AddMinutes(2); _ = WakeLater(TimeSpan.FromMinutes(2)); return; }
-        if (Queue.Count > 0 || Current != null) { Wake(); return; }   // пока грузили — пришёл заказ
-        var t = NextFallback();
-        if (t == null) return;
-        Queue.Insert(0, t);
-        await PlayNext();
-        if (Current == null && !Queue.Any())   // не скачался
-        {
-            _fbBad.Add(t.Vid);
-            if (++_fbFails >= 3)
-            {
-                _fbFails = 0;
-                _fbPauseUntil = DateTime.UtcNow.AddMinutes(2);
-                _hub.Log.Error("Резервный плейлист: три трека подряд не загрузились — пауза 2 минуты (проверьте связь с YouTube)");
-            }
-        }
-        else _fbFails = 0;
-    }
-
-    private async Task WakeLater(TimeSpan delay)
-    {
-        await Task.Delay(delay < TimeSpan.Zero ? TimeSpan.Zero : delay);
-        Wake();
-    }
-
-    /// <summary>Включили/выключили резервный плейлист или сменили ссылку.</summary>
-    public void FallbackChanged()
-    {
-        if (!FallbackOn)
-        {
-            FallbackStatus = Cfg.Bool("fallback_enabled") ? "нет ссылки и понравившихся треков" : "выключен";
-            if (Current?.Fallback == true) Skip("резервный плейлист выключен", SkipBy.System);
-            return;
-        }
-        if (Cfg.Str("fallback_url").Trim() != _fbUrl || Cfg.Str("yandex_fallback_url").Trim() != _ymFbUrl)
-        { _fbList = new(); _ymFbList = new(); _fbLoaded = DateTime.MinValue; _ymFbLoaded = DateTime.MinValue; _fbOrder.Clear(); _fbBad.Clear(); }
-        _fbPauseUntil = DateTime.MinValue;
-        Wake();
     }
 
     // ---------- команды зрителей ----------
@@ -896,7 +406,7 @@ public sealed class Music
         Queue.RemoveAt(idx);
         ForgetDownload(t);
         _hub.Log.Add("music", $"{login} отменил свой заказ «{t.Title}»");
-        var paid = RefundPay(t, "заказ отменён", false) ? " Баллы возвращены." : "";
+        var paid = RefundPay(t, "заказ отменён", false) ? " Возврат ожидает подтверждения Twitch." : "";
         return $"{name}, «{Short(t.Title, 50)}» убран из очереди.{paid}";
     }
 
@@ -1094,12 +604,15 @@ public sealed class Music
         finally { Loading = false; }
     }
 
+    internal static double StartPosition(Track t) => t.Fallback ? t.ResumeAt :
+        t.ResumeAt > 3 && (t.Duration <= 0 || t.ResumeAt < t.Duration - 5) ? t.ResumeAt - 2 : 0;
+
     private bool TryStart(Track t, string path, out string error)
     {
         error = "";
         try
         {
-            var startAt = t.ResumeAt > 3 && (t.Duration <= 0 || t.ResumeAt < t.Duration - 5) ? t.ResumeAt - 2 : 0;
+            var startAt = StartPosition(t);
             var sw = Stopwatch.StartNew();
             StartPlayback(t, path, startAt);
             t.ResumeAt = 0;
@@ -1308,7 +821,7 @@ public sealed class Music
     /// <summary>Если OBS закрыли посреди трека — через 4 с музыка продолжится в программе.</summary>
     private async Task ObsWatch()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             await Task.Delay(1000);
             if (_obsActive && !ObsConnected) MoveToApp("OBS-плеер не отвечает");
@@ -1328,16 +841,16 @@ public sealed class Music
     /// </summary>
     private async Task CrossfadeWatch()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             await Task.Delay(250);
             try
             {
                 var cf = CrossfadeSec;
                 var cur = Current;
-                if (Cfg.Str("play_mode", "auto") == "manual" && !_manualStartRequested) continue;
                 // баллы за заказ списываются, когда трек отыграл первые 30 секунд
-                if (cur is { Pay: "pending" } && !Loading && Position >= PaySeconds) ConfirmPay(cur);
+                if (ShouldConfirm(cur,Loading,Position)) ConfirmPay(cur);
+                if (Cfg.Str("play_mode", "auto") == "manual" && !_manualStartRequested) continue;
                 if (cf <= 0 || cur == null || Loading || IsPaused) continue;
                 var gen = _obsActive ? _obsGen : Player.Gen;
                 if (gen == _xfadeGen) continue;
@@ -1345,13 +858,14 @@ public sealed class Music
                 if (total < cf * 3) continue;   // очень короткий трек — без перехода
                 var left = total - Position;
                 // резервный трек выбираем заранее, чтобы успел скачаться
-                if (Queue.Count == 0 && FallbackOn && left <= cf + 15 && _prepicked != cur.Id)
+                if (Queue.Count == 0 && _suspendedFallback == null && FallbackOn && left <= cf + 15 && _prepicked != cur.Id)
                 {
                     _prepicked = cur.Id;
                     try { await LoadFallback(); } catch { }
-                    var fb = Queue.Count == 0 && Current == cur ? NextFallback() : null;
+                    var fb = Queue.Count == 0 && Current == cur && FallbackOn && _suspendedFallback == null ? NextFallback() : null;
                     if (fb != null) { Queue.Add(fb); Prefetch(); }
                 }
+                if (Current != cur || IsPaused || gen != (_obsActive ? _obsGen : Player.Gen)) continue;
                 if (left > cf || left <= 0.3 || Queue.Count == 0) continue;
                 var next = Queue[0];
                 if (!_downloads.TryGetValue(next.Vid, out var task) || !task.IsCompletedSuccessfully) continue;
@@ -1387,6 +901,7 @@ public sealed class Music
 
         fb.ResumeAt = Math.Max(0, Position);
         _suspendedFallback = fb;
+        _fbVersion++;
         if (_obsActive)
         {
             // OBS увидит active=false при следующем опросе; текущая позиция уже сохранена.
@@ -1446,12 +961,12 @@ public sealed class Music
     /// продолжаем тот же трек с того же места — сначала на выбранном устройстве, затем на системном по умолчанию.
     /// true — трек продолжается.
     /// </summary>
-    private bool ResumeAfterDeviceError(string error)
+    private bool ResumeAfterDeviceError(string error, double? saved = null, bool? wasPaused = null)
     {
         var t = Current;
         if (t == null || _obsActive || _devRetries >= 3 || string.IsNullOrEmpty(_curPath) || !File.Exists(_curPath)) return false;
-        var pos = Player.Position;
-        var paused = Player.Paused;
+        var pos = saved ?? Player.Position;
+        var paused = wasPaused ?? Player.Paused;
         var before = Player.DeviceName;
         _devRetries++;
         try
@@ -1468,7 +983,7 @@ public sealed class Music
         catch (Exception e)
         {
             _hub.Log.Add("skip", $"Звук: не удалось продолжить на другом устройстве ({e.Message})");
-            return _devRetries < 3 && ResumeAfterDeviceError(error);
+            return _devRetries < 3 && ResumeAfterDeviceError(error,pos,paused);
         }
     }
 
@@ -1482,7 +997,7 @@ public sealed class Music
             if (Current != null) Notice($"Трек «{Short(Current.Title, 60)}» прервался: нет рабочего устройства звука ({error})");
         }
         if (error == "") ConfirmPay(Current);   // доиграл до конца (короткий трек — раньше 30 секунд)
-        else if (Current?.Pay == "pending" && Position < PaySeconds) RefundPay(Current, "воспроизведение прервалось");
+        else if (Current?.Pay == "pending") { if (Position < PaySeconds) RefundPay(Current, "воспроизведение прервалось"); else ConfirmPay(Current); }
         Current = null;
         Wake();
     }
@@ -1586,484 +1101,6 @@ public sealed class Music
             return $"Голосование: трек «{cur.Title}» пропущен";
         }
         return $"Голос за пропуск принят ({Votes.Count}/{need})";
-    }
-
-    // ---------- поиск ----------
-    private async Task<string> SpotifyQuery(string url)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        req.Headers.TryAddWithoutValidation("User-Agent", "Mozilla/5.0");
-        using var resp = await _hub.Http.SendAsync(req);
-        var page = await resp.Content.ReadAsStringAsync();
-        var m = Regex.Match(page, "<title>(.*?)</title>", RegexOptions.Singleline);
-        var title = m.Success ? WebUtility.HtmlDecode(m.Groups[1].Value) : "";
-        title = Regex.Replace(title, @"\s*\|\s*Spotify\s*$", "");
-        title = Regex.Replace(title, @"\s+-\s+song( and lyrics)? by\s+", " ", RegexOptions.IgnoreCase);
-        if (title.Trim() == "") throw new ResolveException("не удалось прочитать трек Spotify");
-        return title.Trim();
-    }
-
-    private List<string> SearchOrder()
-    {
-        var src = Cfg.Obj("sources");
-        var order = Cfg.Str("search_first") == "yandex" ? new[] { "yandex", "youtube" } : new[] { "youtube", "yandex" };
-        return order.Where(s => (s == "youtube" && src.Bool("search")) ||
-                                (s == "yandex" && src.Bool("yandex") && _hub.Yandex.Token != "")).ToList();
-    }
-
-    private static Track FromYandex(YandexTrack y, string source)
-    {
-        if (!y.Available) throw new ResolveException("трек недоступен в Яндекс Музыке");
-        return new Track { Vid = "ym:" + y.Id, Title = y.Title, PageUrl = y.Url, Duration = y.Duration, Source = source, Artist = y.Artists, Cover = y.Cover };
-    }
-
-    private static string Short(string s) => s.Length > 120 ? s[..120] : s;
-    private static string Short(string s, int n) => s.Length > n ? s[..(n - 1)] + "…" : s;
-
-    /// <summary>Найденный трек и, если она уже идёт, загрузка его звука (сведения и звук одним запуском yt-dlp).</summary>
-    private sealed class Resolved
-    {
-        public Track Track;
-        public YtJob Job;                 // загрузка, начатая сразу после поиска (может быть null)
-        public bool Speculative;          // занят один из двух слотов опережающей загрузки
-        public string QueryKey = "";      // запрос → ролик: запомнить, если заказ принят
-        public SemaphoreSlim Slots;
-        public void Release()
-        {
-            if (!Speculative) return;
-            Speculative = false;
-            Slots.Release();
-        }
-        /// <summary>Заказ отклонён: загрузка прерывается, недокачанный файл удаляется.</summary>
-        public void Drop() { Job?.Cancel(); Release(); }
-    }
-
-    private static readonly Regex YtIdInUrl = new(@"(?:[?&]v=|youtu\.be/|/shorts/|/live/|/embed/)([A-Za-z0-9_-]{11})", RegexOptions.Compiled);
-
-    private static string NormQuery(string q) => Regex.Replace((q ?? "").Trim().ToLowerInvariant(), @"\s+", " ");
-
-    private void RememberQuery(string key, string vid)
-    {
-        if (key == "" || vid == "") return;
-        if (!_qCache.ContainsKey(key)) _qOrder.AddLast(key);
-        _qCache[key] = vid;
-        while (_qOrder.Count > 500) { _qCache.Remove(_qOrder.First.Value); _qOrder.RemoveFirst(); }
-    }
-
-    private void RememberInfo(Track t)
-    {
-        if (t.Vid == "" || t.Vid.StartsWith("ym:")) return;
-        _infoCache[t.Vid] = (t.Clone(), ActionLog.Now);
-        if (_infoCache.Count > 500)
-            foreach (var k in _infoCache.OrderBy(p => p.Value.Ts).Take(_infoCache.Count - 500).Select(p => p.Key).ToList()) _infoCache.Remove(k);
-    }
-
-    private Track CachedInfo(string vid) =>
-        vid != "" && _infoCache.TryGetValue(vid, out var c) && ActionLog.Now - c.Ts < 6 * 3600 ? c.T.Clone() : null;
-
-    /// <summary>
-    /// Сведения о ролике YouTube и сразу его загрузка. Сведения из кэша (6 ч) — без обращения к YouTube;
-    /// файл в кэше — без загрузки. Загрузка начинается до проверок; если заказ отклонят, её прервут.
-    /// </summary>
-    private async Task<Resolved> YtById(string vid, string url, string source, OrderTiming tm, Track flat = null)
-    {
-        var info = CachedInfo(vid);
-        var hasFile = CachedFile(vid) != null;
-        if (info != null)
-        {
-            info.Source = source;
-            tm.Info = 0; tm.Cache += (tm.Cache == "" ? "" : ", ") + "сведения";
-            if (hasFile) return new Resolved { Track = info };
-        }
-        // свободен слот опережающей загрузки — качаем звук тем же запуском, что и сведения
-        var spec = !hasFile && _speculative.Wait(0);
-        if (info != null && !spec) return new Resolved { Track = info };   // скачается обычным порядком, когда подойдёт очередь
-        var job = _hub.YtDlp.Fetch(url, source, Config.CacheDir, download: spec);
-        // сведения уже есть — ждать их от yt-dlp не нужно, нужен только звук
-        if (info != null) return new Resolved { Track = info, Job = job, Speculative = true, Slots = _speculative };
-        var sw = Stopwatch.StartNew();
-        try
-        {
-            var got = await job.Info;
-            if (info == null)
-            {
-                info = got;
-                tm.Info = sw.Elapsed.TotalSeconds;
-                tm.Launch = job.LaunchSec;
-                if (flat != null && info.Views < 0) info.Views = flat.Views;
-                RememberInfo(info);
-            }
-        }
-        catch
-        {
-            job.Cancel();
-            if (spec) _speculative.Release();
-            throw;
-        }
-        return new Resolved { Track = info, Job = spec ? job : null, Speculative = spec, Slots = _speculative };
-    }
-
-    /// <summary>Проверки по данным быстрого поиска — до загрузки, чтобы не качать заведомо неподходящее. Тексты — как у полной проверки.</summary>
-    private string PreCheck(Track c, long minViews)
-    {
-        var maxSec = Cfg.Int("max_duration_min", 8) * 60;
-        if (c.Duration > maxSec) return $"трек длиннее {Cfg.Int("max_duration_min")} мин";
-        if (Banned(c.Title) != null) return "запрещённое слово в названии трека";
-        if (minViews > 0 && c.Views >= 0 && c.Views < minViews) return $"у видео меньше {YtDlp.FormatViews(minViews)} просмотров";
-        if (TrackBlocked(c)) return "этот трек заблокирован";
-        return BlockedBy(c);
-    }
-
-    private async Task<Resolved> YtSearchOrder(string q, string source, long minViews, OrderTiming tm, bool manual)
-    {
-        var key = NormQuery(q);
-        // этот запрос уже заказывали — сразу к ролику, без поиска
-        if (_qCache.TryGetValue(key, out var known))
-        {
-            var url = "https://www.youtube.com/watch?v=" + known;
-            if (!manual)
-            {
-                var rep = RepeatReason(known, CachedInfo(known) is { } ci ? RepeatKeys(ci) : new HashSet<string>());
-                if (rep != null) throw new ResolveException(rep);
-            }
-            try
-            {
-                tm.Search = 0; tm.Cache += (tm.Cache == "" ? "" : ", ") + "запрос";
-                var r = await YtById(known, url, source, tm);
-                r.QueryKey = key;
-                return r;
-            }
-            catch (ResolveException) { _qCache.Remove(key); _qOrder.Remove(key); tm.Search = -1; }
-        }
-        var sw = Stopwatch.StartNew();
-        var cands = await _hub.YtDlp.SearchFlat(q, source, minViews);
-        tm.Search = sw.Elapsed.TotalSeconds;
-        ResolveException last = null;
-        foreach (var c in cands.Take(3))
-        {
-            if (!manual)
-            {
-                var pre = PreCheck(c, minViews) ?? RepeatReason(c);
-                if (pre != null) throw new ResolveException(pre);
-            }
-            try
-            {
-                var r = await YtById(c.Vid, c.PageUrl, source, tm, c);
-                r.QueryKey = key;
-                return r;
-            }
-            catch (ResolveException e) when (YtDlp.CandidateError(e))
-            {
-                last = e;   // это видео недоступно (18+, удалено…) — загрузка прервана, берём следующее
-            }
-        }
-        throw new ResolveException("подходящие видео недоступны: " + last?.Message);
-    }
-
-    private async Task<Resolved> SearchAny(string q, string source, long minViews, OrderTiming tm, bool manual)
-    {
-        var order = SearchOrder();
-        if (order.Count == 0) throw new ResolveException("поиск по названию отключён, пришлите ссылку");
-        var errors = new List<string>();
-        foreach (var s in order)
-        {
-            try
-            {
-                if (s == "yandex")
-                {
-                    var sw = Stopwatch.StartNew();
-                    var y = FromYandex(await _hub.Yandex.Search(q), source);
-                    tm.Search = sw.Elapsed.TotalSeconds;
-                    return new Resolved { Track = y };
-                }
-                return await YtSearchOrder(q, source, minViews, tm, manual);
-            }
-            catch (Exception e)   // пробуем следующий источник
-            {
-                // отказ по правилам (длительность, повтор…) — не ошибка источника, другой источник не нужен
-                if (e is ResolveException re && s == "youtube" && IsRuleReject(re.Message)) throw;
-                var why = e switch
-                {
-                    YandexException or ResolveException => e.Message,
-                    HttpRequestException or TaskCanceledException when s == "yandex" => "нет связи с Яндекс Музыкой",
-                    _ when s == "yandex" => "ошибка ответа Яндекс Музыки",
-                    _ => YtDlp.Explain(e.Message),
-                };
-                if (e is not (YandexException or ResolveException)) _hub.Log.Add("skip", $"Поиск ({s}): {Short(e.Message)}");
-                errors.Add(order.Count > 1 ? (s == "yandex" ? "Яндекс Музыка: " : "YouTube: ") + why : why);
-            }
-        }
-        throw new ResolveException(string.Join("; ", errors));
-    }
-
-    /// <summary>Отказ по правилам заказа (а не ошибка поиска): его возвращаем зрителю как есть.</summary>
-    private static bool IsRuleReject(string m) =>
-        IsRepeatText(m) || m.StartsWith("трек длиннее") || m.StartsWith("запрещённое слово") || m.StartsWith("у видео меньше")
-        || m == "этот трек заблокирован" || m.EndsWith("в чёрном списке");
-
-    /// <summary>Находит трек по ссылке или названию (для панели и проверок, без заказа).</summary>
-    public async Task<Track> Resolve(string query, long minViews = 0)
-    {
-        var r = await ResolveOrder(query, minViews, new OrderTiming(), true);
-        r.Drop();
-        return r.Track;
-    }
-
-    private async Task<Resolved> ResolveOrder(string query, long minViews, OrderTiming tm, bool manual)
-    {
-        if (ResolveOverride != null) return new Resolved { Track = await ResolveOverride(query) };
-        var q = query.Trim();
-        var src = Cfg.Obj("sources");
-        if (SpotifyRe.IsMatch(q))
-        {
-            if (!src.Bool("spotify")) throw new ResolveException("ссылки Spotify отключены");
-            return await SearchAny(await SpotifyQuery(q), "spotify", minViews, tm, manual);
-        }
-        var ym = YandexMusic.TrackRe.Match(q);
-        if (ym.Success)
-        {
-            if (!src.Bool("yandex")) throw new ResolveException("ссылки Яндекс Музыки отключены");
-            try { return new Resolved { Track = FromYandex(await _hub.Yandex.Track(ym.Groups[1].Value), "yandex") }; }
-            catch (ResolveException) { throw; }
-            catch (Exception e) { throw new ResolveException($"Яндекс Музыка: {e.Message}"); }
-        }
-        if (YtRe.IsMatch(q))
-        {
-            if (!src.Bool("youtube")) throw new ResolveException("ссылки YouTube отключены");
-            var m = YtIdInUrl.Match(q);
-            var vid = m.Success ? m.Groups[1].Value : "";
-            // повтор проверяем сразу по ID из ссылки — до обращения к YouTube
-            if (!manual && vid != "")
-            {
-                var rep = RepeatReason(vid, CachedInfo(vid) is { } ci ? RepeatKeys(ci) : new HashSet<string>());
-                if (rep != null) throw new ResolveException(rep);
-            }
-            return await YtById(vid, q, "youtube", tm);
-        }
-        if (UrlRe.IsMatch(q)) throw new ResolveException("поддерживаются ссылки YouTube, Яндекс Музыки, Spotify или название трека");
-        return await SearchAny(q, "search", minViews, tm, manual);
-    }
-
-    private string Banned(string text)
-    {
-        var low = text.ToLowerInvariant();
-        return Cfg.StrList("banned_words").FirstOrDefault(w => w != "" && low.Contains(w.ToLowerInvariant()));
-    }
-
-    private bool TrackBlocked(Track t)
-    {
-        var bt = Cfg.StrList("blocked_tracks").Select(b => b.ToLowerInvariant()).ToList();
-        return bt.Contains(t.Vid.ToLowerInvariant()) || bt.Contains(t.Title.ToLowerInvariant()) || bt.Contains(t.PageUrl.ToLowerInvariant());
-    }
-
-    /// <summary>Проверки найденного трека — те же, что и раньше, плюс защита от повторов (последней).</summary>
-    private string CheckTrack(Track track, long minViews)
-    {
-        var maxSec = Cfg.Int("max_duration_min", 8) * 60;
-        if (track.Duration <= 0) return "не удалось определить длительность";
-        if (track.Duration > maxSec) return $"трек длиннее {Cfg.Int("max_duration_min")} мин";
-        if (Banned(track.Title) != null) return "запрещённое слово в названии трека";
-        // Фильтр просмотров — только для YouTube (у Яндекс Музыки просмотров нет)
-        if (minViews > 0 && !track.Vid.StartsWith("ym:") && track.Views >= 0 && track.Views < minViews)
-            return $"у видео меньше {YtDlp.FormatViews(minViews)} просмотров";
-        if (TrackBlocked(track)) return "этот трек заблокирован";
-        return BlockedBy(track) ?? RepeatReason(track);
-    }
-
-    public async Task<(bool Ok, string Text, Track Track)> Request(string query, string name, string login,
-        int priority = 0, bool manual = false, (string, string, int)? redemption = null,
-        Task<int> priorityTask = null, OrderTiming timing = null, bool preserveCurrent = false)
-    {
-        if (string.IsNullOrWhiteSpace(query)) return (false, "пустой заказ: укажите ссылку или название", null);
-        if (!manual)
-        {
-            var blocked = Cfg.StrList("blocked_users").Select(u => u.ToLowerInvariant().TrimStart('@'));
-            if (blocked.Contains(login.ToLowerInvariant())) return (false, "заказы музыки для вас ограничены", null);
-            if (Banned(query) != null) return (false, "запрещённое слово в заказе", null);
-            if (Queue.Count >= Cfg.Int("queue_limit", 15)) return (false, $"очередь заполнена ({Cfg.Int("queue_limit")})", null);
-            if (Queue.Count(t => t.Login == login) >= Cfg.Int("per_user_limit", 2))
-                return (false, $"лимит заказов от зрителя: {Cfg.Int("per_user_limit")}", null);
-        }
-        var minViews = manual ? 0L : (long)Cfg.Num("min_views", 0);
-        var tm = timing ?? new OrderTiming();
-        Resolved r;
-        try { r = await ResolveOrder(query, minViews, tm, manual); }
-        catch (ResolveException e) { return (false, e.Message, null); }
-        catch (Exception e) { return (false, $"не удалось найти трек: {YtDlp.Explain(e.Message)}", null); }
-        var track = r.Track;
-        if (!manual)
-        {
-            var why = CheckTrack(track, minViews);
-            if (why != null) { r.Drop(); return (false, why, null); }
-        }
-        // приоритет (VIP, подписка) проверялся параллельно с поиском
-        if (priorityTask != null)
-        {
-            try { priority = await priorityTask; } catch { priority = 0; }
-        }
-        // пока искали — этот же трек мог успеть заказать другой зритель
-        if (!manual && RepeatReason(track) is { } rep2) { r.Drop(); return (false, rep2, null); }
-        track.Requester = name;
-        track.Login = login;
-        track.Priority = priority;
-        track.Redemption = redemption;
-        track.Pay = redemption != null ? "pending" : "";   // баллы спишутся, когда трек заиграет
-        track.Timing = tm;
-        track.Job = r.Job;
-        tm.Immediate = (Current == null || (!preserveCurrent && Current.Fallback)) && !Queue.Any(q => !q.Fallback);
-        Queue.RemoveAll(q => q.Fallback);   // заранее выбранный резервный трек уступает заказу
-        var idx = priority == int.MaxValue
-            ? Queue.FindLastIndex(x => x.Priority >= priority) + 1
-            : Queue.FindIndex(x => x.Priority < priority);
-        if (idx < 0) idx = Queue.Count;
-        Queue.Insert(idx, track);
-        if (r.Job != null) _downloads[track.Vid] = FromJob(track, r.Job);
-        r.Release();
-        RememberQuery(r.QueryKey, track.Vid.StartsWith("ym:") ? "" : track.Vid);
-        // Заказ прерывает резервный фон без потери позиции: очередь играет первой,
-        // затем резервный трек продолжается с того же места.
-        if (Current?.Fallback == true && Cfg.Bool("fallback_interrupt", true) && idx == 0 &&
-            Cfg.Str("play_mode", "auto") != "manual")
-            SuspendFallbackForOrders();
-        Wake();
-        Prefetch();
-        if (!manual) PlayChime();
-        return (true, $"«{track.Title}» добавлен в очередь (позиция {idx + 1})", track);
-    }
-
-    /// <summary>Музыкальный заказ за донат: следующий после текущего трека, перед обычной очередью.</summary>
-    public async Task<(bool Ok, string Text, Track Track)> RequestDonation(string query, string name)
-    {
-        var login = (name ?? "viewer").Trim().TrimStart('@').ToLowerInvariant();
-        var result = await Request(query, name, login, priority: int.MaxValue, manual: false, preserveCurrent: true);
-        if (result.Ok)
-            _hub.Log.Add("music", $"Донат-заказ от {name}: «{result.Track.Title}» добавлен следующим в очередь");
-        return result;
-    }
-
-    // ---------- проверка скорости заказа ----------
-    // Прогоняет набор заказов двумя способами — прежним (до 2.7.1) и новым — и печатает время каждого шага.
-    // Файлы скачиваются во временную папку и удаляются; очередь, кэш и баллы не затрагиваются.
-    private sealed class BenchPass { public double Search = -1, Info = -1, Download = -1, Loudness = -1, Total = -1; public string Error = ""; }
-    private sealed class BenchRow { public string Query = ""; public BenchPass Old = new(), New = new(); }
-    private sealed class BenchRun { public bool Running; public int Done, Total; public double Launch = -1; public string Text = "", Error = ""; public List<BenchRow> Rows = new(); }
-    private BenchRun _bench;
-
-    public object BenchState()
-    {
-        var b = _bench;
-        if (b == null) return null;
-        object P(BenchPass p) => new { search = R(p.Search), info = R(p.Info), download = R(p.Download), loudness = R(p.Loudness), total = R(p.Total), error = p.Error };
-        return new
-        {
-            running = b.Running, done = b.Done, total = b.Total, launch = R(b.Launch), text = b.Text, error = b.Error,
-            rows = b.Rows.Select(r => new { query = r.Query, old = P(r.Old), @new = P(r.New) }).ToList(),
-        };
-    }
-
-    private static double R(double x) => x < 0 ? -1 : Math.Round(x, 2);
-
-    public void StartBench(List<string> items)
-    {
-        if (_bench?.Running == true) throw new UserError("Проверка уже идёт");
-        items = items.Select(x => x.Trim()).Where(x => x != "").Take(20).ToList();
-        if (items.Count == 0) throw new UserError("Добавьте хотя бы один заказ: название или ссылку YouTube");
-        _bench = new BenchRun { Running = true, Total = items.Count };
-        _ = RunBench(items, _bench);
-    }
-
-    private async Task RunBench(List<string> items, BenchRun b)
-    {
-        var root = Path.Combine(Path.GetTempPath(), "Beg1nnnerOS-bench");
-        try
-        {
-            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
-            b.Launch = await _hub.YtDlp.LaunchTime();
-            for (var i = 0; i < items.Count; i++)
-            {
-                var row = new BenchRow { Query = items[i] };
-                b.Rows.Add(row);
-                // порядок способов чередуется, чтобы ни один не выигрывал за счёт «прогретого» YouTube
-                foreach (var pass in i % 2 == 0 ? new[] { "new", "old" } : new[] { "old", "new" })
-                {
-                    var dir = Path.Combine(root, pass + i);
-                    Directory.CreateDirectory(dir);
-                    var p = pass == "old" ? row.Old : row.New;
-                    try { await (pass == "old" ? BenchOld(items[i], dir, p) : BenchNew(items[i], dir, p)); }
-                    catch (Exception e) { p.Error = Reason(e); }
-                }
-                b.Done++;
-            }
-            b.Text = BenchTable(b);
-            foreach (var line in b.Text.Split('\n')) _hub.Log.Add("debug", line);
-        }
-        catch (Exception e) { b.Error = Reason(e); }
-        finally
-        {
-            b.Running = false;
-            try { if (Directory.Exists(root)) Directory.Delete(root, true); } catch { }
-        }
-    }
-
-    /// <summary>Прежний способ: поиск → отдельный запуск за сведениями → отдельный запуск для скачивания → измерение громкости до старта.</summary>
-    private async Task BenchOld(string q, string dir, BenchPass p)
-    {
-        var all = Stopwatch.StartNew();
-        var sw = Stopwatch.StartNew();
-        string url = q;
-        if (!YtRe.IsMatch(q)) { var c = await _hub.YtDlp.SearchFlat(q, "search"); p.Search = sw.Elapsed.TotalSeconds; url = c[0].PageUrl; }
-        else p.Search = 0;
-        sw.Restart();
-        var info = await _hub.YtDlp.ByUrl(url, "youtube");
-        p.Info = sw.Elapsed.TotalSeconds;
-        sw.Restart();
-        var path = await _hub.YtDlp.DownloadAudio(info.Vid, dir);
-        p.Download = sw.Elapsed.TotalSeconds;
-        sw.Restart();
-        await Task.Run(() => Loudness.Measure(path));
-        p.Loudness = sw.Elapsed.TotalSeconds;
-        p.Total = all.Elapsed.TotalSeconds;
-    }
-
-    /// <summary>Новый способ: поиск → сведения и звук одним запуском → старт без ожидания громкости (её время — для справки).</summary>
-    private async Task BenchNew(string q, string dir, BenchPass p)
-    {
-        var all = Stopwatch.StartNew();
-        var sw = Stopwatch.StartNew();
-        string url = q;
-        if (!YtRe.IsMatch(q)) { var c = await _hub.YtDlp.SearchFlat(q, "search"); p.Search = sw.Elapsed.TotalSeconds; url = c[0].PageUrl; }
-        else p.Search = 0;
-        sw.Restart();
-        var job = _hub.YtDlp.Fetch(url, "youtube", dir);
-        await job.Info;
-        p.Info = sw.Elapsed.TotalSeconds;
-        sw.Restart();
-        var path = await job.File;
-        p.Download = sw.Elapsed.TotalSeconds;
-        p.Total = all.Elapsed.TotalSeconds;   // плеер стартует здесь — громкость меряется уже во время воспроизведения
-        sw.Restart();
-        await Task.Run(() => Loudness.Measure(path, maxSeconds: 25));
-        p.Loudness = sw.Elapsed.TotalSeconds;
-    }
-
-    private static string BenchTable(BenchRun b)
-    {
-        string F(double x) => x < 0 ? "—" : x.ToString("0.0", Ru);
-        var lines = new List<string>
-        {
-            $"Проверка скорости заказа: {b.Rows.Count} заказов · запуск yt-dlp (--version) {F(b.Launch)} с",
-            "Заказ | было: поиск / сведения / загрузка / громкость = всего | стало: поиск / сведения+загрузка… / громкость (в фоне) = всего",
-        };
-        foreach (var r in b.Rows)
-        {
-            var o = r.Old.Error != "" ? "ошибка: " + r.Old.Error : $"{F(r.Old.Search)} / {F(r.Old.Info)} / {F(r.Old.Download)} / {F(r.Old.Loudness)} = {F(r.Old.Total)}";
-            var n = r.New.Error != "" ? "ошибка: " + r.New.Error : $"{F(r.New.Search)} / {F(r.New.Info)} / {F(r.New.Download)} / ({F(r.New.Loudness)}) = {F(r.New.Total)}";
-            lines.Add($"{Short(r.Query, 50)} | {o} | {n}");
-        }
-        var ok = b.Rows.Where(r => r.Old.Error == "" && r.New.Error == "").ToList();
-        if (ok.Count > 0)
-            lines.Add($"В среднем: было {F(ok.Average(r => r.Old.Total))} с, стало {F(ok.Average(r => r.New.Total))} с");
-        return string.Join("\n", lines);
     }
 
     // ---------- чёрный список исполнителей и каналов ----------
@@ -2181,7 +1218,7 @@ public sealed class Music
             toast = new { id = ToastId, text = ToastText },
             notice = new { id = _noticeId, text = _noticeText },
             output = Cfg.Str("output", "app"),
-            fallback_status = FallbackStatus,
+            fallback_status = FallbackStatus, fallback_version = _fbVersion,
             liked_count = LikedItems.Count,
             restored = ActionLog.Now - RestoredAt < 60 ? RestoredInfo : "",
             obs_connected = ObsConnected,

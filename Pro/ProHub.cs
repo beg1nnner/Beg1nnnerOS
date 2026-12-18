@@ -78,12 +78,6 @@ public sealed class ProHub
         catch (Exception e) { _hub.Log.Error("Статистика событий: " + e.Message); }
     }
 
-    /// <summary>Награда за баллы, которой не управляет программа: участие в розыгрыше.</summary>
-    public async Task OnRedemption(JsonNode ev)
-    {
-        await Giveaway.OnReward(ev);
-    }
-
     // ---------- свои темы оверлеев ----------
     /// <summary>Свои темы для страниц OBS.</summary>
     public JsonArray ThemesFor(string kind)

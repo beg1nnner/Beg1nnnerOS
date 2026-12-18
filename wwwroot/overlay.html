@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <script src="/static/i18n.js"></script>
+<script src="/static/creator.js"></script>
 <link rel="icon" href="/static/favicon.png">
 <title>Beg1nnnerOS — музыкальный оверлей</title>
 <style>
@@ -322,6 +323,7 @@ async function tick() {
     if (c) {
       setTitle(c.title, ct);
       $("who").textContent = o.show_requester && c.requester ? (theme === "retro" ? "req: " : "Заказ: ") + c.requester : "";
+      if (o.show_requester) CreatorName.mark($("who"),c.requester,c.login);
       $("paused").textContent = c.paused ? (theme === "retro" ? "[PAUSED]" : "· пауза") : "";
       $("prog").style.display = o.show_progress && c.duration ? "block" : "none";
       const k = c.duration ? Math.min(1, c.position / c.duration) : 0;
@@ -335,7 +337,7 @@ async function tick() {
     const q = d.queue.slice(0, o.queue_size);
     $("queue").style.display = o.show_queue && q.length ? "block" : "none";
     // Сверху: ближайший трек — внизу списка, рядом с текущим; номера идут к 1
-    const items = q.map(t => `<li>${esc(t.title)}${o.show_requester && t.requester ? ` <span>— ${esc(t.requester)}</span>` : ""}</li>`);
+    const items = q.map(t => `<li>${esc(t.title)}${o.show_requester && t.requester ? ` <span>— ${CreatorName.html(t.requester,t.login)}</span>` : ""}</li>`);
     $("list").reversed = qpos === "above";
     $("list").innerHTML = (qpos === "above" ? items.reverse() : items).join("");
     if (lastToast === null) lastToast = d.toast.id;

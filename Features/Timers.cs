@@ -53,14 +53,15 @@ public sealed class Timers
         var total = 0;
         foreach (var p in parts)
         {
-            var n = int.Parse(p.Groups[1].Value);
+            if (!int.TryParse(p.Groups[1].Value, out var n)) return null;
             var unit = p.Groups[2].Value;
             int mult;
             if (unit == "" && parts.Count == 1) mult = 60;
-            else if (unit.StartsWith("с") || unit.StartsWith("s")) mult = 1;
-            else if (unit.StartsWith("м") || unit.StartsWith("m")) mult = 60;
-            else if (unit.StartsWith("ч") || unit.StartsWith("h")) mult = 3600;
+            else if (unit is "с" or "сек" or "секунда" or "секунды" or "секунд" or "s" or "sec" or "secs" or "second" or "seconds") mult = 1;
+            else if (unit is "м" or "мин" or "минут" or "минута" or "минуты" or "m" or "min" or "mins" or "minute" or "minutes") mult = 60;
+            else if (unit is "ч" or "час" or "часа" or "часов" or "h" or "hr" or "hrs" or "hour" or "hours") mult = 3600;
             else return null;
+            if (n > (MaxSec-total)/mult) return null;
             total += n * mult;
         }
         return total;
@@ -142,7 +143,7 @@ public sealed class Timers
 
     public async Task Run()
     {
-        while (true)
+        while (!_hub.Health.Token.IsCancellationRequested)
         {
             await Task.Delay(1000);
             try

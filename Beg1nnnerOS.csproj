@@ -12,7 +12,7 @@
     <RootNamespace>Beg1nnnerOS</RootNamespace>
     <AssemblyName>Beg1nnnerOS</AssemblyName>
     <ApplicationIcon>app.ico</ApplicationIcon>
-    <Version>2.7.4</Version>
+    <Version>2.7.5</Version>
     <Product>Beg1nnnerOS</Product>
     <SatelliteResourceLanguages>ru;en</SatelliteResourceLanguages>
     <!-- Не превращать предупреждения анализаторов в ошибки -->
@@ -26,6 +26,7 @@
 
   <ItemGroup>
     <PackageReference Include="Microsoft.Web.WebView2" Version="1.0.*" />
+    <PackageReference Include="System.Security.Cryptography.ProtectedData" Version="8.0.0" />
     <PackageReference Include="NAudio" Version="2.2.1" />
     <PackageReference Include="Whisper.net" Version="1.8.1" />
     <PackageReference Include="Whisper.net.Runtime" Version="1.8.1" />
@@ -37,6 +38,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <Compile Remove="Tests\**\*.cs" />
     <Resource Include="app.ico" />
     <Content Include="app.ico" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="wwwroot\**\*" CopyToOutputDirectory="PreserveNewest" />

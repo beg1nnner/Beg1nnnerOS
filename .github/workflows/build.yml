@@ -13,6 +13,18 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           dotnet-version: '8.0.x'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Verify panel
+        shell: pwsh
+        run: |
+          foreach ($script in @('check-web','startup','panel','settings','performance','creator','free-draw')) {
+            node "Tests/$script.cjs"
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Regression tests
+        run: dotnet test Tests/Regression.csproj -c Release
       - name: Publish
         run: dotnet publish Beg1nnnerOS.csproj -c Release -r win-x64 --self-contained true -o publish
       - name: Install Inno Setup
