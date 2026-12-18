@@ -5,6 +5,7 @@ assert.match(g, /Tickets => 1;/);
 assert.match(g, /RandomNumberGenerator.GetInt32\(pool.Count\)/);
 assert.match(g, /StringComparer.OrdinalIgnoreCase/);
 assert.match(g, /free_only_v1/);
+assert.ok(!read('Pro/ProHub.cs').includes('Giveaway.RewardTitle'));
 for (const token of ['SubLuck','SubsOnly','RewardTitle','OnReward(','RecordWinner(']) assert.ok(!g.includes(token), token);
 for (const text of [w, v]) assert.ok(!text.includes('.OnDonation(') && !text.includes('void OnDonation('));
 assert.ok(!v.includes('RecordWinner('));

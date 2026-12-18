@@ -49,7 +49,7 @@ public sealed class ProHub
             var cmd = parts[0].ToLowerInvariant();
             if (cmd is "!розыгрыш" or "!giveaway" && Giveaway.Status == "open")
             {
-                var how = Giveaway.Keyword != "" ? $"напишите {Giveaway.Keyword}" : $"купите награду «{Giveaway.RewardTitle}»";
+                var how = $"бесплатно напишите {Giveaway.Keyword}";
                 await _hub.Twitch.SendChat($"🎉 Сейчас разыгрываем: {Giveaway.Prize}. Чтобы участвовать, {how}. Участников: {Giveaway.Entries.Count}");
                 return true;
             }
