@@ -10,7 +10,7 @@ public sealed record EventType(string Key, string Title, string[] Vars, string T
 public static class Config
 {
     public const string AppName = "Beg1nnnerOS";
-    public const string Version = "2.7.5";
+    public const string Version = "2.7.6";
     /// <summary>Адрес «Поблагодарить разработчика» — единственное место; панель получает его в /state.</summary>
     public const string SupportUrl = "https://www.donationalerts.com/r/beginner24";
     public const string RedirectUri = "http://localhost:4343/callback";
@@ -154,7 +154,7 @@ public static class Config
         "fallback_enabled": false, "fallback_url": "", "fallback_shuffle": true, "fallback_interrupt": true, "fallback_liked": true,
         "yandex_fallback_enabled": false, "yandex_fallback_url": "", "play_mode": "auto",
         "donation_music_enabled": false, "donation_music_min": 100,
-        "restore_queue": true, "restore_hours": 12, "yandex_fallback": true, "crossfade": 4,
+        "restore_queue": true, "restore_hours": 12, "yandex_fallback": true, "crossfade": 4, "smart_crossfade": true, "adaptive_prefetch": true,
         "repeat_minutes": 30, "refund_early_skip": true, "cache_mb": 2048
       },
       "overlay": {
@@ -183,7 +183,7 @@ public static class Config
       "hotkeys": {"enabled": false, "pause_music": "ctrl+alt+p", "skip": "ctrl+alt+right",
                   "stop_alerts": "ctrl+alt+backspace", "pause_events": "ctrl+alt+n",
                   "like_track": "ctrl+alt+l", "captions_toggle": "ctrl+alt+s", "stream_safe": "ctrl+alt+h", "wheel_spin": ""},
-      "ui": {"performance":"standard","compact":false,"pinned_fields":[],"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
+      "ui": {"performance":"standard","passport_chat":false,"recap_auto":true,"compact":false,"pinned_fields":[],"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
       "pro": {
         "themes": [],
         "cloud": {"enabled": false, "folder": "", "include_secrets": false, "password": "", "auto": true},

@@ -190,6 +190,57 @@ public sealed partial class WebServer
         MapPro(app);
 
         // состояние и журнал
+        app.MapGet("/passport", (HttpContext c)=>NoStore(c,Page("passport.html")));
+        app.MapGet("/api/passport-display",H((c,b)=>Ok(_hub.CardState())));
+        app.MapPost("/api/passport-show",H((c,b)=>{
+            var card=_hub.Stats.Passport(b.Str("login")) ?? throw new UserError("Нет записей для этого логина");
+            _hub.ShowCard(card);
+            return Ok(true);
+        }));
+        app.MapPost("/api/passport-hide",H((c,b)=>{_hub.HideCard();return Ok(true);}));
+        app.MapGet("/api/recap/{id}",H(async (c,b)=>{
+            var data=_hub.Stats.SummaryData(Route(c,"id")) ?? throw new UserError("Стрим не найден");
+            return Results.File(await Task.Run(()=>Recap.Render(data)),"image/png","Stream-Recap.png");
+        }));
+        app.MapGet("/api/passport/{login}", H((c,b) =>
+            Ok(_hub.Stats.Passport(Route(c,"login")) ?? throw new UserError("Нет записей для этого логина"))));
+        app.MapPost("/api/doctor", H((c,b) => {
+            if (_hub.SafeMode) throw new UserError("Нужен обычный запуск");
+            switch(b.Str("action")) {
+                case "twitch": if (!_hub.EventSub.Connected && _hub.Twitch.Streamer.Ready) _hub.EventSub.Restart(); break;
+                case "music": _hub.Music.RetryChecks(); break;
+                default: throw new UserError("Неизвестное действие");
+            }
+            return Ok(true);
+        }));
+        app.MapGet("/api/source-status", H((c,b) => {
+            var q=c.Request.Query;
+            var name=q["name"].ToString();
+            if (name is "passport" or "music-obs" or "overlay" or "alerts" or "chat" or "captions" or "events" or "votes")
+                _hub.Health.Sources[name]=(ActionLog.Now,q["active"]=="?"?(bool?)null:q["active"]=="1",q["visible"]=="1");
+            return Ok(true);
+        }));
+        app.MapGet("/api/analytics-consent", H((c,b)=>Ok(_hub.Analytics.Info())));
+        app.MapPost("/api/analytics-consent", H(async (c,b)=>{
+            if (!c.Request.HasJsonContentType() ||
+                !string.Equals(c.Request.Headers.Origin.ToString(),c.Request.Scheme+"://"+c.Request.Host,StringComparison.OrdinalIgnoreCase)
+                || c.Request.Host.Host is not ("localhost" or "127.0.0.1" or "[::1]"))
+                return Results.StatusCode(403);
+            await _hub.Analytics.Set(b.Bool("enabled"),b.Bool("channel"));
+            return Ok(_hub.Analytics.Info());
+        }));
+        static bool LocalSupport(HttpContext c) =>
+            c.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip) &&
+            c.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]";
+        app.MapGet("/api/creator-support", H((c,b)=>LocalSupport(c)?Ok(_hub.Support.State()):Results.StatusCode(403)));
+        app.MapPost("/api/creator-support", H(async (c,b)=>{
+            if (!c.Request.HasJsonContentType() ||
+                !string.Equals(c.Request.Headers.Origin.ToString(),c.Request.Scheme+"://"+c.Request.Host,StringComparison.OrdinalIgnoreCase)
+                || !LocalSupport(c))
+                return Results.StatusCode(403);
+            await _hub.Support.Control(b.Str("action"));
+            return Ok(_hub.Support.State());
+        }));
         app.MapGet("/api/diagnostics", H((c,b) => Ok(_hub.Health.State())));
         app.MapGet("/api/state", H((c, b) => Ok(StateObj())));
         app.MapGet("/ws/state", (RequestDelegate)WsState);

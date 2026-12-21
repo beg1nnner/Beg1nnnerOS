@@ -239,9 +239,27 @@ $("stop").onclick = () => post("/api/alerts/stop");
 let WS_OK = false, WS_RETRY = 1000;
 function wsState() {
   let ws;
-  try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/state"); } catch (e) { return; }
+  try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws/state?delta=1"); } catch (e) { return; }
   ws.onopen = () => { WS_OK = true; WS_RETRY = 1000; };
-  ws.onmessage = e => { try { const j = JSON.parse(e.data); if (j.ok) tick(j.data); } catch (x) {} };
+  let snapshot;
+  function mergeState(state,delta){
+  for(const [k,v] of Object.entries(delta)){
+    if(k==="__proto__"||k==="constructor"||k==="prototype")continue;
+    if(v && typeof v==="object" && Object.hasOwn(v,"$replace")) state[k]=v.$replace;
+    else if(v && typeof v==="object"&&!Array.isArray(v)&&state[k]&&typeof state[k]==="object"&&!Array.isArray(state[k]))mergeState(state[k],v);
+    else state[k]=v;
+  }
+  return state;
+}
+
+  ws.onmessage=e=>{
+    try {
+      const j=JSON.parse(e.data);
+      if(!j.ok)return;
+      snapshot=j.data || mergeState(snapshot,j.patch);
+      tick(snapshot);
+    } catch { ws.close(); }
+  };
   ws.onclose = () => { WS_OK = false; setTimeout(wsState, WS_RETRY); WS_RETRY = Math.min(15000, WS_RETRY * 2); };
   ws.onerror = () => { try { ws.close(); } catch (x) {} };
 }

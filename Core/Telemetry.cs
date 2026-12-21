@@ -1,0 +1,119 @@
+using Beg1nnnerOS.Twitch;
+using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Net.Http;
+using System.Net.Http.Json;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+
+namespace Beg1nnnerOS.Core;
+
+public sealed class Telemetry
+{
+    private readonly Hub hub;
+    private readonly string origin;
+    private readonly string file=Path.Combine(Config.Profile,"analytics-consent.json");
+    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel);
+    private Consent state;
+    private readonly HttpClient client=new(new HttpClientHandler { AllowAutoRedirect=false,UseCookies=false })
+        {Timeout=TimeSpan.FromSeconds(8)};
+    private readonly HashSet<string> modules=new();
+    private readonly SemaphoreSlim sending=new(1,1);
+    private int errors;
+    private long next;
+    private string status="Отключено";
+
+    public Telemetry(Hub owner)
+    {
+        hub=owner;
+        try {
+            var url=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"analytics-endpoint.txt")).Trim();
+            if(!Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.Scheme!="https" ||
+                uri.UserInfo!="" || uri.PathAndQuery!="/" || uri.Fragment!="") return;
+            origin=uri.GetLeftPart(UriPartial.Authority);
+            if(!File.Exists(file))return;
+            var saved=JsonSerializer.Deserialize<Consent>(File.ReadAllText(file));
+            if(saved?.Origin==origin && saved.Id!=Guid.Empty) state=saved;
+        } catch { state=null; }
+    }
+
+    internal string Endpoint => origin;
+    internal async Task<string> SendSupport(object data)
+    {
+        using var response=await client.PostAsJsonAsync(origin+"/v1/support",data,hub.Health.Token);
+        response.EnsureSuccessStatusCode();
+        using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync(hub.Health.Token));
+        return Guid.Parse(doc.RootElement.GetProperty("ticket").GetString()).ToString("N")[..10];
+    }
+
+    private string CurrentChannel=>hub.Twitch.Streamer.Ready?hub.Twitch.Streamer.UserId:"";
+    public object Info()=>new {
+        origin,enabled=state?.Enabled==true,
+        channel=CurrentChannel!="" && state?.Channel==CurrentChannel,
+        ready=CurrentChannel!="",status,pending=state?.Enabled==false
+    };
+
+    public async Task Set(bool enabled,bool channel)
+    {
+        if(origin==null || hub.SafeMode) throw new UserError("Нет адреса аналитики или включён безопасный режим");
+        if(enabled && channel && CurrentChannel=="") throw new UserError("Сначала подключите Twitch");
+        var updated=new Consent(origin,state?.Id??Guid.NewGuid(),enabled,enabled&&channel?CurrentChannel:"");
+        File.WriteAllText(file+".tmp",JsonSerializer.Serialize(updated));
+        File.Move(file+".tmp",file,true);
+        state=updated;
+        modules.Clear();
+        errors=hub.Log.Errors;
+        await Send();
+    }
+
+    private async Task Send()
+    {
+        await sending.WaitAsync(hub.Health.Token);
+        try {
+            var s=state;
+            if(s==null)return;
+            next=Environment.TickCount64+300000;
+            status="Подключение…";
+            try {
+                object body=s.Enabled ? new {
+                    installation_id=s.Id,version=Config.Version,stream_live=hub.Stream.Live,
+                    uptime_minutes=Math.Clamp((int)((ActionLog.Now-hub.Started)/60),0,5256000),
+                    modules=new List<string>(modules),
+                    twitch_id=s.Channel!="" && s.Channel==CurrentChannel?s.Channel:null,
+                    errors=hub.Log.Errors>errors
+                } : new { installation_id=s.Id };
+                var before=hub.Log.Errors;
+                modules.Clear();
+                using var result=await client.PostAsJsonAsync(origin+(s.Enabled?"/v1/heartbeat":"/v1/forget"),body,hub.Health.Token);
+                if(state!=s)return;
+                if(result.StatusCode!=System.Net.HttpStatusCode.NoContent) throw new HttpRequestException();
+                if(!s.Enabled) {
+                    File.Delete(file);state=null;status="Отключено, записи удалены";
+                } else {
+                    errors=before;status="Отправлено в "+DateTime.Now.ToString("HH:mm");
+                }
+            } catch {
+                status=s.Enabled?"Сервер недоступен":"Отключено, удаление ожидает связи";
+            }
+        } finally {sending.Release();}
+    }
+
+    public async Task Run()
+    {
+        errors=hub.Log.Errors;
+        while(!hub.Health.Token.IsCancellationRequested) {
+            if(state?.Enabled==true) {
+                if(hub.Music.Current!=null && !hub.Music.Loading)modules.Add("music");
+                if(hub.Music.ObsConnected)modules.Add("obs");
+                if(hub.Alerts.Current!=null)modules.Add("alerts");
+                if(hub.CardActive)modules.Add("passport");
+                if(hub.Captions.Running)modules.Add("captions");
+                if(hub.EventSub.Connected)modules.Add("twitch");
+            }
+            if(state!=null && Environment.TickCount64>=next) await Send();
+            await Task.Delay(5000,hub.Health.Token);
+        }
+    }
+}

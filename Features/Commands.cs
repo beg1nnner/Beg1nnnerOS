@@ -64,6 +64,8 @@ public sealed class Commands
         ("cancel", "!cancel", new[] { "!отмена" }, "Убрать свой последний заказ из очереди", 5),
         ("history", "!history", new[] { "!история" }, "Последние сыгранные треки", 15),
         ("shazam", "!shazam", Array.Empty<string>(), "Распознавание звука выбранного устройства", 15),
+        ("passport","!паспорт",new[]{"!passport","!моястатистика"},"Своя статистика и карточка зрителя",60),
+        ("badges","!достижения",new[]{"!badges"},"Свои достижения канала",60),
         ("clip", "!clip", new[] { "!клип" }, "Клип последних 30 секунд эфира — ссылка в чат", 30),
         ("translate", "!translate", new[] { "!перевод" }, "Перевод текста", 5),
         ("timer", "!timer", new[] { "!таймер" }, "Разовый таймер-напоминание", 3),
@@ -110,6 +112,8 @@ public sealed class Commands
             ["queue"] = (m, a) => Task.FromResult(_hub.Music.QueueText()),
             ["mytrack"] = (m, a) => Task.FromResult(_hub.Music.MyTrack(m.Login, m.Name)),
             ["cancel"] = (m, a) => Task.FromResult(_hub.Music.CancelOwn(m.Login, m.Name)),
+            ["passport"] = (m,a)=>Task.FromResult(ViewerInfo(m,false)),
+            ["badges"] = (m,a)=>Task.FromResult(ViewerInfo(m,true)),
             ["clip"] = HClip,
             ["wheel"] = (m, a) => _hub.Wheel.OnCommand(m, a),
             ["history"] = (m, a) =>
@@ -119,6 +123,16 @@ public sealed class Commands
                     : "Недавно играли: " + string.Join(" · ", list.Select((t, i) => $"{i + 1}. {(t.Length > 45 ? t[..44] + "…" : t)}")));
             },
         };
+    }
+
+    private string ViewerInfo(ChatMsg msg,bool badges)
+    {
+        var p=_hub.Stats.Passport(msg.Login);
+        if(p==null) return null;
+        if(badges) return $"@{p.login} · {p.rarity} · "+string.Join(" · ",p.badges);
+        if (_hub.S.Bool("ui.passport_chat") && _hub.Stream.Live && !_hub.CardActive)
+            _hub.ShowCard(p);
+        return $"@{p.login} · эфиров в чате {p.streams} · сообщений {p.messages} · заказов {p.orders} · серия {p.streak}";
     }
 
     public JsonArray Custom => (JsonArray)Store.Data["custom"];

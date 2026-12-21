@@ -324,7 +324,7 @@ public sealed class TwitchClient
         throw new TwitchException(401, "доступ отклонён");
     }
 
-    public async Task<bool> SendChat(string text, string replyTo = null)
+    public async Task<bool> SendChat(string text, string replyTo = null, Func<bool> guard = null)
     {
         text = L.T((text ?? "").Trim());   // английский язык программы: ответы бота тоже по-английски
         if (text == "") return false;
@@ -346,6 +346,7 @@ public sealed class TwitchClient
             {
                 var wait = 0.4 - (ActionLog.Now - _lastSend);
                 if (wait > 0) await Task.Delay(TimeSpan.FromSeconds(wait));
+                if (guard != null && !guard()) return false;
                 var body = new Dictionary<string, object>
                 {
                     ["broadcaster_id"] = BroadcasterId, ["sender_id"] = Sender.UserId, ["message"] = chunk,

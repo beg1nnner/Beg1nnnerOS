@@ -1,4 +1,20 @@
 const revisions = [];
+let historyKey="";
+function openHistory(profile){
+  const key=DEMO.on?"":"bos:history:v1:"+profile;
+  if(historyKey===key)return;
+  historyKey=key;
+  revisions.length=0;
+  try {
+    const rows=JSON.parse(localStorage.getItem(key)||"[]");
+    if(key) for(const row of rows.slice(0,50)){
+      if(row.undo && typeof row.time==="string" && Array.isArray(row.keys) && row.keys.length &&
+        row.keys.every(k=>typeof k==="string" && /^[\w.]+$/.test(k) && !/prototype|constructor|__proto__|secret|token|password|webhook|api_key/i.test(k)))
+        revisions.push(row);
+    }
+  } catch {}
+  renderHistory();
+}
 let lastMode = "", healthBusy = false, panelHidden = false;
 function saveStatus(label) {
   $("save-status").textContent=tr(label);
@@ -18,11 +34,12 @@ function rememberRevision(undo) {
   }
   walk(undo);
   if(!keys.length) return;
-  revisions.unshift({undo,keys,time:new Date().toLocaleTimeString()});
-  revisions.splice(10);
+  revisions.unshift({undo,keys,time:new Date().toLocaleString()});
+  revisions.splice(50);
   renderHistory();
 }
 function renderHistory(){
+  if(historyKey&&!DEMO.on)try{localStorage.setItem(historyKey,JSON.stringify(revisions));}catch{}
   $("pref-history").replaceChildren(...revisions.map((x,i)=>{
     const b=document.createElement("button");
     b.className="sm";
@@ -96,9 +113,10 @@ async function healthRefresh(){
   healthBusy=true;
   const begin=performance.now();
   try{
+    void consentInfo();
     const h=await api("/diagnostics");
     const on=x=>tr(x?"Подключён":"Не подключён");
-    const metrics=[["CPU",h.cpu+"%"],["RAM",h.ram+" MiB"],["Пик памяти",h.peak+" MiB"],["API",Math.round(performance.now()-begin)+" ms"],
+    const metrics=[["Предзагрузка",h.ahead+" тр."],["CPU",h.cpu+"%"],["CPU системы",h.systemCpu+"%"],["RAM",h.ram+" MiB"],["WebView2 ∑",h.webRam+" MiB"],["OBS ∑",h.obsRam+" MiB"],["Авто",h.interval+" ms"],["Пик памяти",h.peak+" MiB"],["API",Math.round(performance.now()-begin)+" ms"],
       ["Twitch",on(h.twitch)],["OBS · "+tr("Плеер"),on(h.obs)],["SQLite",h.db],["Время работы",fmt(h.seconds)],
       ["Задержка цикла",h.lag+" ms"],["Перезапуски задач",h.restarts],["Ошибки",h.errors],["Пропуски журнала",h.dropped]];
     $("health-grid").replaceChildren(...metrics.map(([k,v])=>{
@@ -106,6 +124,20 @@ async function healthRefresh(){
       value.textContent=v;cell.append(tr(k),value);return cell;
     }));
     $("health-errors").textContent=(h.interrupted?tr("Предыдущая сессия завершилась неожиданно.")+"\n":"")+h.recent.map(x=>safeMask(x.text)).join("\n");
+    const box=$("health-errors");
+    const line=document.createElement("div");
+    line.textContent="Stream Doctor · "+(h.advice.join(" · ")||"Замечаний нет");
+    box.prepend(line);
+    for(const text of [...h.sources.map(x=>x.name+" — "+x.status),...h.checks.map(x=>safeMask(x.title)+" — "+x.status)]){
+      const row=document.createElement("div");row.textContent=text;box.append(row);
+    }
+    function repair(action,label){
+      const b=document.createElement("button");b.className="sm";b.textContent=label;
+      b.onclick=async()=>{b.disabled=true;try{await api("/doctor",{action});toast("Запрос выполнен");}finally{b.disabled=false;healthRefresh()}};
+      box.append(b);
+    }
+    if(h.reconnect)repair("twitch","Переподключить Twitch");
+    if(h.checks.some(x=>x.status.startsWith("Ошибка")))repair("music","Повторить проверку");
   }catch{ $("health-errors").textContent=tr("Не удалось загрузить"); }
   finally{healthBusy=false;}
 }
@@ -118,4 +150,28 @@ function mergeState(state,delta){
     else state[k]=v;
   }
   return state;
+}
+
+let consentSignature="",consentBusy=false;
+async function consentInfo(enabled){
+  const card=$("analytics-card");
+  if(!card||DEMO.on||consentBusy||card.contains(document.activeElement)&&enabled===undefined)return;
+  consentBusy=true;
+  const check=$("analytics-channel");
+  try{
+    const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked});
+    card.hidden=!s.origin;
+    if(!s.origin)return;
+    const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready]);
+    if(key!==consentSignature||enabled!==undefined)check.checked=s.channel;
+    consentSignature=key;
+    check.disabled=!s.ready;
+    $("analytics-origin").textContent=s.origin;
+    $("analytics-state").textContent=(s.enabled?"Включено · ":"")+s.status;
+    $("analytics-yes").textContent=s.enabled?"Применить":"Разрешить";
+    $("analytics-no").hidden=!s.enabled&&!s.pending;
+    $("analytics-yes").onclick=()=>consentInfo(true);
+    $("analytics-no").onclick=()=>consentInfo(false);
+  }catch{card.hidden=true}
+  finally{consentBusy=false}
 }

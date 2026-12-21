@@ -216,10 +216,11 @@ public sealed partial class Music
         if (!Cfg.Bool("normalize", true)) return 0;
         // полное измерение; пока его нет — предварительное по началу трека
         if (!_loud.TryGetValue(vid, out var m) && !_loudPartial.TryGetValue(vid, out m)) return 0;
+        if (m.Length < 2 || !double.IsFinite(m[0]) || !double.IsFinite(m[1])) return 0;
         var target = Cfg.Num("normalize_target", -14);
         var g = Math.Clamp(target - m[0], -12, 12);
-        // не задираем трек так, что больше 6 дБ уйдёт в лимитер
-        if (m[1] > 0) g = Math.Min(g, -20 * Math.Log10(m[1]) + 6);
+        // Оставляем запас 1 дБ по измеренному пику до лимитера.
+        if (m[1] > 0) g = Math.Min(g, -20 * Math.Log10(m[1]) - 1);
         return Math.Round(g, 1);
     }
 
@@ -325,6 +326,7 @@ public sealed partial class Music
         TrimCache();
         LoadLoudness();
         RestoreQueue();
+        Prefetch();
         _hub.Rewards.ResumePayments();
         _ = ObsWatch();
         _ = PersistLoop();
@@ -405,6 +407,7 @@ public sealed partial class Music
         var t = Queue[idx];
         Queue.RemoveAt(idx);
         ForgetDownload(t);
+        Prefetch();
         _hub.Log.Add("music", $"{login} отменил свой заказ «{t.Title}»");
         var paid = RefundPay(t, "заказ отменён", false) ? " Возврат ожидает подтверждения Twitch." : "";
         return $"{name}, «{Short(t.Title, 50)}» убран из очереди.{paid}";
@@ -473,6 +476,8 @@ public sealed partial class Music
 
     private void AfterDownload(Track t, string path, double sec)
     {
+        if (sec>0.2 && double.IsFinite(sec))
+            _downloadSeconds=0.65*_downloadSeconds+0.35*Math.Min(sec,120);
         Touch(path);
         if (t.Timing != null && t.Timing.Download < 0) t.Timing.Download = sec;
         _ = StartMeasure(t.Vid, path);
@@ -742,19 +747,67 @@ public sealed partial class Music
         return task;
     }
 
-    /// <summary>Заранее скачивает два следующих трека очереди.</summary>
+    public readonly Dictionary<string,string> Checks = new();
+    public void RetryChecks()
+    {
+        foreach (var t in Queue.Take(Ahead))
+            if (Checks.GetValueOrDefault(t.Vid)?.StartsWith("Ошибка") == true)
+                _downloads.Remove(t.Vid);
+        Prefetch();
+    }
+    private async Task CheckNext(Track t,Task<string> download)
+    {
+        Checks[t.Vid]="Проверка";
+        bool CurrentCheck() => _downloads.GetValueOrDefault(t.Vid)==download && Queue.Contains(t);
+        try
+        {
+            var path=await download;
+            await Task.Run(() => {
+                using var reader=new NAudio.Wave.MediaFoundationReader(path);
+                var buf=new byte[reader.WaveFormat.AverageBytesPerSecond / 2];
+                if (reader.Read(buf,0,buf.Length)==0) throw new IOException("Нет звука в файле");
+            });
+            if (CurrentCheck()) Checks[t.Vid]="Готов";
+        }
+        catch(Exception ex)
+        {
+            if (!CurrentCheck()) return;
+            Checks[t.Vid]="Ошибка чтения или загрузки";
+            Notice($"Проверьте следующий трек «{t.Title}». При старте будет повторная попытка.");
+            _hub.Log.Add("skip",$"Проверка «{t.Title}»: {ex.Message}");
+            if (download.IsFaulted || download.IsCanceled) _downloads.Remove(t.Vid);
+        }
+    }
+
+    private double _downloadSeconds=6;
+    private double _nextWindowCheck;
+    public int Ahead {get; private set;}=2;
+
+    private int TargetWindow()
+    {
+        if (!Cfg.Bool("adaptive_prefetch",true)) return 2;
+        return PlaybackPolicy.Window(_downloadSeconds,Queue.FirstOrDefault()?.Duration??0,
+            (Current?.Duration??0)-Position,_hub.Health.Interval>=1000 || _hub.S.Str("ui.performance")=="eco");
+    }
+
+    private double Transition(Track cur, Track next,double total)
+    {
+        if(!Cfg.Bool("smart_crossfade",true)) return CrossfadeSec;
+        double? Level(string id) =>
+            (_loud.TryGetValue(id,out var m) || _loudPartial.TryGetValue(id,out m)) &&
+            m.Length>=2 && double.IsFinite(m[0]) ? m[0]+GainDb(id) : null;
+        return PlaybackPolicy.Fade(CrossfadeSec,total,next.Duration,(Level(cur.Vid)-Level(next.Vid))??0);
+    }
+
     private void Prefetch()
     {
-        foreach (var t in Queue.Take(2).ToList())
+        Ahead=TargetWindow();
+        foreach (var key in Checks.Keys.Where(k=>!Queue.Take(Ahead).Any(t=>t.Vid==k)).ToArray()) Checks.Remove(key);
+        foreach (var t in Queue.Take(Ahead).ToList())
         {
-            if (_downloads.ContainsKey(t.Vid)) continue;
+            if (_downloads.ContainsKey(t.Vid) && Checks.ContainsKey(t.Vid)) continue;
             var task = GetAudio(t);
-            var vid = t.Vid;
-            _ = task.ContinueWith(x =>
-            {
-                _hub.Log.Add("skip", $"Предзагрузка «{t.Title}» не удалась: {x.Exception?.GetBaseException().Message}");
-                _hub.Loop.Post(() => _downloads.Remove(vid));
-            }, TaskContinuationOptions.OnlyOnFaulted);
+            _ = CheckNext(t,task);
         }
         // не держим в памяти задачи давно сыгранных треков
         if (_downloads.Count > 30)
@@ -846,6 +899,11 @@ public sealed partial class Music
             await Task.Delay(250);
             try
             {
+                if (ActionLog.Now>=_nextWindowCheck)
+                {
+                    _nextWindowCheck=ActionLog.Now+5;
+                    if (Queue.Count>0 && TargetWindow()!=Ahead) Prefetch();
+                }
                 var cf = CrossfadeSec;
                 var cur = Current;
                 // баллы за заказ списываются, когда трек отыграл первые 30 секунд
@@ -855,10 +913,10 @@ public sealed partial class Music
                 var gen = _obsActive ? _obsGen : Player.Gen;
                 if (gen == _xfadeGen) continue;
                 var total = _obsActive ? cur.Duration : Player.Total;
-                if (total < cf * 3) continue;   // очень короткий трек — без перехода
+                if (total < (Cfg.Bool("smart_crossfade",true)?6:cf*3)) continue;   // очень короткий трек — без перехода
                 var left = total - Position;
                 // резервный трек выбираем заранее, чтобы успел скачаться
-                if (Queue.Count == 0 && _suspendedFallback == null && FallbackOn && left <= cf + 15 && _prepicked != cur.Id)
+                if (Queue.Count == 0 && _suspendedFallback == null && FallbackOn && left <= cf + (Cfg.Bool("adaptive_prefetch",true)?Math.Clamp(_downloadSeconds*2+5,15,100):15) && _prepicked != cur.Id)
                 {
                     _prepicked = cur.Id;
                     try { await LoadFallback(); } catch { }
@@ -869,9 +927,14 @@ public sealed partial class Music
                 if (left > cf || left <= 0.3 || Queue.Count == 0) continue;
                 var next = Queue[0];
                 if (!_downloads.TryGetValue(next.Vid, out var task) || !task.IsCompletedSuccessfully) continue;
+                if (!File.Exists(task.Result)) continue;
+                if (Cfg.Bool("smart_crossfade",true) && Checks.GetValueOrDefault(next.Vid)!="Готов") continue;
+                var fade=Transition(cur,next,total);
+                left=total-Position;
+                if(left>fade || left<=0.3) continue;
                 _xfadeGen = gen;
                 ConfirmPay(cur);   // трек доигран (короткий трек — до 30 секунд)
-                HandOff(cf);
+                HandOff(Math.Min(fade,left));
             }
             catch (Exception e) { _hub.Log.Add("skip", "Плавный переход: " + e.Message); }
         }
@@ -1057,6 +1120,7 @@ public sealed partial class Music
         if (t == null) return null;
         Queue.Remove(t);
         ForgetDownload(t);
+        Prefetch();
         RefundPay(t, "трек убран из очереди");
         return t;
     }
@@ -1077,6 +1141,7 @@ public sealed partial class Music
         var t = Queue[i];
         Queue.RemoveAt(i);
         Queue.Insert(Math.Max(0, Math.Min(Queue.Count, i + delta)), t);
+        Prefetch();
     }
 
     public string VoteSkip(ChatMsg msg)

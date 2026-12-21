@@ -292,7 +292,7 @@ async function sendSummary(target) {
 async function showStream(id) {
   const d = await api("/pro/streams/" + encodeURIComponent(id));
   const s = d.summary;
-  const evName = {donation: icTx("money", "Донат"), follow: icTx("heart", "Фоллов"), sub: icTx("star", "Подписка"), cheer: icTx("diamond", "Биты"), raid: icTx("rocket", "Рейд"), clip: icTx("film", "Клип")};
+  const evName = {technical:"Диагностика",donation: icTx("money", "Донат"), follow: icTx("heart", "Фоллов"), sub: icTx("star", "Подписка"), cheer: icTx("diamond", "Биты"), raid: icTx("rocket", "Рейд"), clip: icTx("film", "Клип")};
   $("ss-detail").innerHTML = `<div class="row"><h3 class="grow u-m-0">${esc(s.title || "Стрим")} · ${dt(s.started)}</h3>
       <button class="sm" onclick="streamSummary('${id}')">${ICON.list}<span>Итоги стрима</span></button>
       <button class="sm" onclick="$('ss-detail').classList.add('hidden')">Закрыть</button></div>
@@ -304,6 +304,7 @@ async function showStream(id) {
       <div class="grow"><h3>События</h3><div class="log u-maxh-220px">${(d.events || []).map(e => `<div><span class="k">${new Date(e.ts * 1000).toLocaleTimeString("ru-RU")}</span>
         ${evName[e.type] || e.type}: ${CreatorName.html(e.name,e.login)} ${e.type === "donation" ? `${e.amount} ${esc(e.currency)}` : e.type === "cheer" ? `${e.amount} bits` : e.type === "raid" ? `(${e.amount})` : e.type === "sub" && e.amount > 1 ? `×${e.amount}` : ""}</div>`).join("") || '<span class="muted">Событий нет</span>'}</div></div>
     </div>`;
+  if(d.insights) streamInsights(d);
   $("ss-detail").classList.remove("hidden");
   $("ss-detail").scrollIntoView({behavior: "smooth", block: "start"});
 }
@@ -712,4 +713,81 @@ function capRender() {
   $("cap-live").innerHTML = ln.map(l => `<div>${esc(l.text)}${l.en ? ` <span class="muted">— ${esc(l.en)}</span>` : ""}</div>`).join("")
     + (c.partial ? `<div class="muted"><i>${esc(c.partial)}</i></div>` : "") || '<span class="muted">пока тишина</span>';
   vcRender(c);
+}
+
+async function showPassport(login){
+  if(DEMO.on)return;
+  await api("/passport-show",{login:login.trim()});
+  toast("Карточка доступна в источнике /passport на 12 секунд");
+}
+function streamInsights({summary:s,insights:i,events}) {
+  const box=document.createElement("section");
+  const mins=new Map(i.minutes);
+  const length=Math.min(10080,Math.max(1,Math.ceil(s.duration/60),(i.minutes.at(-1)?.[0]??0)+1));
+  const points=Array.from({length},(_,m)=>[s.started+m*60,mins.get(m)||0]);
+  const peaks=i.minutes.slice().sort((a,b)=>b[1]-a[1]).slice(0,5);
+  const top=rows=>rows.map(([name,n])=>esc(name)+" × "+n).join(" · ")||"—";
+  const delta=i.previous?["messages","chatters","peak"].map(k=>{
+    const change=s[k]-i.previous[k];return (change>0?"+":"")+change;
+  }):null;
+  const timeline=[
+    ...events.map(e=>[e.ts,e.type==="technical"?e.name+" · "+e.amount:e.type+" · "+e.name]),
+    ...i.tracks.map(([ts,title])=>[ts,"♫ "+title]),
+    ...peaks.map(([m,n])=>[s.started+m*60,"Чат · "+n+" сообщ./мин"])
+  ].sort((a,b)=>a[0]-b[0]);
+  box.innerHTML=`<h3>Сообщения в минуту</h3>${points.length>1?viewersChart(points):points[0][1]}
+    <div>Пики чата · ${peaks.map(([m,n])=>fmt(m*60)+" ("+n+")").join(", ")||"—"}</div>
+    <div>Команды в чате · ${top(i.commands)}</div>
+    <div>Исполнители по заголовкам · ${top(i.artists)}</div>
+    <div>${delta?"К предыдущему эфиру · сообщения "+delta[0]+", участники чата "+delta[1]+", пик зрителей "+delta[2]:""}</div>
+    <details><summary>Хронология эфира</summary><div class="log u-maxh-220px">
+    ${timeline.map(([ts,label])=>"<div>"+fmt(Math.max(0,Math.floor(ts-s.started)))+" · "+esc(label)+"</div>").join("")}</div></details>
+    <button class="sm">Сохранить график PNG</button>
+    <a class="btn-link" href="/api/recap/${encodeURIComponent(s.id)}" download>Stream Recap · PNG</a>
+    <h3>Stream Passport</h3><form class="row"><input placeholder="Логин Twitch" maxlength="26" required>
+    <button class="sm">Открыть</button></form><div class="row u-fw-wrap"></div><div></div>`;
+  $("ss-detail").append(box);
+  box.querySelector("button").onclick=()=>saveStreamCard(s,points,peaks);
+  const form=box.querySelector("form"),input=form.querySelector("input"),out=box.lastElementChild;
+  let seq=0;
+  form.onsubmit=async e=>{
+    e.preventDefault();
+    const id=++seq;
+    out.textContent="…";
+    try {
+      const p=await api("/passport/"+encodeURIComponent(input.value.trim().replace(/^@/,"")));
+      if(id!==seq)return;
+      out.textContent="@"+p.login+" · "+(p.first?"Первое сообщение "+dt(p.first)+" · Последнее "+dt(p.last):"Нет сообщений")+
+        " · Сообщений "+p.messages+" · Эфиров в чате "+p.streams+" · Часто звучали по заказу зрителя ";
+      const tracks=document.createElement("span");tracks.innerHTML=top(p.tracks);out.append(tracks);
+      const details=document.createElement("div");
+      details.textContent=p.rarity+" · Заказов "+p.orders+" · Серия эфиров "+p.streak+" · Исполнитель "+(p.artist||"—")+" · "+p.badges.join(" · ");
+      const show=document.createElement("button");show.className="sm";show.textContent="Показать в OBS";
+      show.onclick=()=>showPassport(p.login);out.append(details,show);
+    }catch{if(id===seq)out.textContent="Не удалось получить карточку"}
+  };
+  for(const [login] of i.logins){
+    const b=document.createElement("button");b.textContent="@"+login;b.className="sm";
+    b.onclick=()=>{input.value=login;form.requestSubmit()};
+    form.nextElementSibling.append(b);
+  }
+}
+function saveStreamCard(s,points,peaks){
+  const c=document.createElement("canvas");c.width=1200;c.height=630;
+  const g=c.getContext("2d");
+  g.fillStyle="#101427";g.fillRect(0,0,c.width,c.height);
+  function label(text,y,size,color="#f7f8ff"){
+    g.fillStyle=color;g.font="bold "+size+"px sans-serif";g.fillText(text,60,y,1080);
+  }
+  label("Beg1nnnerOS    /    "+dt(s.started),78,28,"#94dccc");
+  label(s.title||"Эфир",164,52);
+  label("Зрители на пике   "+s.peak+"     •     Участники чата   "+s.chatters+"     •     Сообщения   "+s.messages,248,32);
+  label("Чат по минутам    /    максимум "+(peaks[0]?.[1]||0),350,26,"#b7b9ff");
+  g.fillStyle="#9995ff";
+  const step=1080/points.length;
+  points.forEach(([,n],index)=>{
+    const height=190*n/(peaks[0]?.[1]||1);
+    g.fillRect(60+index*step,570-height,Math.max(1,step*.86),height);
+  });
+  const a=document.createElement("a");a.href=c.toDataURL();a.download="stream-"+s.started+".png";a.click();
 }

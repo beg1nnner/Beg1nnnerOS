@@ -15,6 +15,8 @@ namespace Beg1nnnerOS.Core;
 public sealed class Hub
 {
     public readonly double Started = ActionLog.Now;
+    public readonly CreatorSupport Support;
+    public readonly Telemetry Analytics;
     public readonly RuntimeHealth Health;
     public readonly HubLoop Loop = new();
     public readonly HttpClient Http;
@@ -71,6 +73,8 @@ public sealed class Hub
 
     public Hub()
     {
+        Support = new CreatorSupport(this);
+        Analytics = new Telemetry(this);
         Health = new RuntimeHealth(this);
         Http = new HttpClient(new HttpClientHandler { MaxConnectionsPerServer = 8 }) { Timeout = TimeSpan.FromSeconds(30) };
         Http.DefaultRequestHeaders.UserAgent.ParseAdd($"Beg1nnnerOS/{Config.Version}");
@@ -145,10 +149,73 @@ public sealed class Hub
     /// <summary>Язык программы из настроек («ui.language»: ru / en).</summary>
     public void ApplyLanguage() => L.SetLanguage(S.Str("ui.language", "ru"), Path.Combine(Config.WebDir, "i18n", "en.json"));
 
+    private object _card;
+    private string _avatar="";
+    private readonly Dictionary<string,(string url,double expires)> _avatars=new();
+    internal static string AvatarUrl(JsonNode user,string login)
+    {
+        if(user==null || !string.Equals(user.Str("login"),login,StringComparison.OrdinalIgnoreCase)) return "";
+        if(!Uri.TryCreate(user.Str("profile_image_url"),UriKind.Absolute,out var url) ||
+           url.Scheme!="https" || !url.IsDefaultPort || url.UserInfo!="" ||
+           !url.Host.EndsWith(".jtvnw.net",StringComparison.OrdinalIgnoreCase)) return "";
+        return url.AbsoluteUri;
+    }
+
+    private async Task LoadAvatar(string login,object owner)
+    {
+        try {
+            var result=await Twitch.Api(HttpMethod.Get,"/users",new(){["login"]=login});
+            if(result?["data"] is not JsonArray users || users.Count==0) return;
+            var url=AvatarUrl(users[0],login);
+            if(url=="") return;
+            if(_avatars.Count>=256) _avatars.Remove(_avatars.MinBy(x=>x.Value.expires).Key);
+            _avatars[login]=(url,ActionLog.Now+900);
+            if(ReferenceEquals(_card,owner) && CardActive) _avatar=url;
+        } catch(Exception e) {
+            Log.Add("skip","Аватар Twitch недоступен ("+e.GetType().Name+"). Показываю инициал.");
+        }
+    }
+
+    private double _cardUntil;
+    public void ShowCard(Stats.ViewerCard p)
+    {
+        _card=new {p.login,p.messages,p.streams,p.orders,p.streak,p.badges,p.artist,p.first,p.tier,p.rarity};
+        _cardUntil=ActionLog.Now+12;
+        _avatar="";
+        if(_avatars.TryGetValue(p.login,out var cached) && cached.expires>ActionLog.Now)
+            _avatar=cached.url;
+        else if(Twitch.Streamer.Ready && !SafeMode) {
+            var owner=_card;
+            Loop.Start(()=>LoadAvatar(p.login,owner));
+        }
+    }
+    public void HideCard() => _card=null;
+    public bool CardActive => _card!=null && ActionLog.Now<_cardUntil;
+    public object CardState() => new {card=CardActive?_card:null,avatar=CardActive?_avatar:"",until=_cardUntil,
+        remaining=Math.Max(0,_cardUntil-ActionLog.Now)};
+
+    public void FinishStream(string id)
+    {
+        HideCard();
+        Stats.StreamEnded(id);
+        if (!S.Bool("ui.recap_auto",true)) return;
+        Loop.Start(async () => {
+            try {
+                var summary=Stats.SummaryData(id);
+                if(summary==null) return;
+                await Task.Run(()=>Recap.Save(summary));
+                Log.Add("system","Stream Recap сохранён в папке recaps профиля");
+            } catch(Exception e) { Log.Error("Stream Recap: "+e.Message); }
+        });
+    }
+
+    public bool SafeMode;
     public void Start()
     {
         Log.Add("system", $"Beg1nnnerOS {Config.Version} запущен. Профиль: {(Config.ProfileName == "" ? Profiles.MainTitle : Config.ProfileName)} ({Config.Profile})");
         Health.Start();
+        if (SafeMode) { Log.Add("system","Безопасный запуск. Автозапуск сервисов отключён до перезапуска."); return; }
+        Loop.Start(Analytics.Run);
         Health.Supervise("Twitch",EventSub.Run);
         Health.Supervise("Stream",Stream.Run);
         Health.Supervise("Timers",Timers.Run);
@@ -175,7 +242,7 @@ public sealed class Hub
     public void Stop()
     {
         // открытый сбор колеса зрителей: награды на паузу, чтобы на канале не осталось активных наград без обработки
-        try { Loop.Run(ViewerWheel.PauseOnExit).Wait(5000); } catch { }
+        try { if (!SafeMode) Loop.Run(ViewerWheel.PauseOnExit).Wait(5000); } catch { }
         try
         {
             var exit = Loop.Run(async () => {
@@ -184,10 +251,10 @@ public sealed class Hub
                 Donations.Restart();
                 Http.CancelPendingRequests();
                 Stats.Flush();
-                Music.SaveQueue(true);
+                if (!SafeMode) Music.SaveQueue(true);
                 Captions.Stop();
                 Music.Player.Stop();
-                await Pro.Cloud.SaveOnExit();
+                if (!SafeMode) await Pro.Cloud.SaveOnExit();
             });
             if (exit.Wait(8000)) Health.Completed();
         }
@@ -260,6 +327,7 @@ public sealed class Hub
         ViewerWheel.Seen(msg.Login);   // «был в чате N минут назад» для победителя колеса зрителей
         Timers.OnChatMessage();
         if (await Moderation.OnCommand(msg)) return;   // !разрешить ник
+        if (await Support.Handle(ev,msg.Text)) return;
         if (await Pro.OnChat(msg)) return;   // розыгрыш
         if (msg.Text.StartsWith("!"))
         {

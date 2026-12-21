@@ -1,0 +1,179 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><title>Stream Passport</title>
+<style>
+@font-face{font-family:Geist;src:url(/static/fonts/Geist.woff2)}
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;color:white;font:500 2.3vw/1.2 Geist,"Segoe UI",sans-serif}
+article{isolation:isolate;position:relative;overflow:hidden;margin:1.5vw;padding:0 4vw;border-radius:4vw;background:linear-gradient(110deg,#16142f,#0b0c1e);border:.2vw solid #7361a5;opacity:0;transform:translateY(3vw);transition:.3s ease}
+article.on{opacity:1;transform:none}
+.sky{position:absolute;inset:0;width:100%;z-index:-1}
+header,section,footer,aside,.face,span{display:flex;align-items:center}
+header{height:22vw;gap:3vw}
+.face{position:relative;flex:none;justify-content:center;width:13vw;height:13vw;border-radius:50%;background:linear-gradient(145deg,#a086ff,#5722cc 62%,#21114b);font:bold italic 7vw Geist,Arial;border:.48vw solid #151331;box-shadow:0 0 0 .36vw #98fff6,0 0 3vw #7760ff}
+.face:after{content:"✦";position:absolute;right:-.9vw;bottom:-.5vw;background:#79fae2;color:#151334;font: bold 2.7vw/3.6vw Arial;text-align:center;width:3.6vw;border:.36vw solid #151331;border-radius:50%}
+small{font-size:1.85vw;color:#8effec;font-weight:800;letter-spacing:.34vw}
+h1{font-size:5.7vw;font-weight:850;letter-spacing:-.24vw;line-height:1.13;margin:.45vw 0 .9vw;text-shadow:0 .25vw 1vw #110b32;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#date{font-size:2.1vw;color:#e3defb}
+section{padding:1.7vw 0 2vw;border-block:1px solid #b2a1ff32;background:#100e2440}
+section div{flex:1;text-align:center;font-size:2.2vw;color:#c5c2e0}
+section div+div{border-left:1px solid #c8baff29}
+b{display:flex;align-items:center;justify-content:center;gap:1vw;font-size:4.35vw;font-weight:800;color:white;letter-spacing:-.15vw;margin-bottom:.35vw}
+b:before,span:before{content:"";width:3.2vw;height:3.2vw;mask:var(--icon) center/contain no-repeat;background:var(--ink);flex:none}
+section div:nth-child(3) b{color:#ffb867}
+footer{gap:1vw;padding:2.4vw 0;justify-content:flex-start}
+span{gap:.65vw;border-radius:1.2vw;padding:1vw 1.15vw;font-size:2.03vw;font-weight:650;color:var(--ink);background:color-mix(in srgb,currentColor 10%,transparent);border:1px solid color-mix(in srgb,currentColor 28%,transparent);white-space:nowrap}
+span:before{width:2.4vw;height:2.4vw}
+aside{gap:1.8vw;padding:1.9vw 0 2.8vw;border-top:1px solid #b2a1ff32}
+.disc{width:6.5vw;aspect-ratio:1;border-radius:50%;flex:none;background:radial-gradient(circle,#131124 6%,#72ffe0 7% 26%,transparent 27%),repeating-radial-gradient(circle,transparent 0 6%,#ffffff22 7% 8%),conic-gradient(#101025,#67619b,#181531,#101025,#67619b,#181531,#101025);border:1px solid #716490}
+aside div:nth-child(2){min-width:0;flex:1}
+aside small{color:#aaa7ce;font-size:1.65vw;letter-spacing:.2vw}
+p{margin:.25vw 0 0;font-size:3.1vw;font-weight:750;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.wave{display:flex;align-items:center;gap:.45vw}
+em{width:.5vw;border-radius:1vw;background:linear-gradient(#83ffe5,#a184ff);animation:pulse 1s ease-in-out infinite alternate}
+@keyframes pulse{to{transform:scaleY(.38)}}
+i{position:absolute;inset:auto 0 0;height:.6vw;background:linear-gradient(90deg,#ad74ff,#6fffe0);transform-origin:left}
+aside{display:none}article:not(.on) em{animation-play-state:paused}
+@media(prefers-reduced-motion:reduce){em{animation:none}article{transition:none}}
+article{--edge:#b9d3e8;--speed:10s;--sky:#396191;--horizon:#9bbddd;border-color:var(--edge)}
+article[data-tier="1"]{--edge:#68ffd6;--speed:8s;--sky:#047d8e;--horizon:#67ffcb}
+article[data-tier="2"]{--edge:#64c6ff;--speed:6s;--sky:#285cdd;--horizon:#69e8ff}
+article[data-tier="3"]{--edge:#e193ff;--speed:4.8s;--sky:#8034ca;--horizon:#fe6596}
+article[data-tier="4"]{--edge:#ffdb78;--speed:3.8s;--sky:#aa385e;--horizon:#ff9e38}
+.face{box-shadow:0 0 0 .4vw var(--edge),0 0 2.4vw color-mix(in srgb,var(--edge) 52%,transparent)}
+.face:after{background:var(--edge)}
+.face img{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;border-radius:50%}
+.face:before{content:"";position:absolute;inset:-1.45vw;border:.36vw solid transparent;border-block-color:var(--edge);border-radius:50%;transform:rotate(25deg)}
+article.on .face:before{animation:orbit var(--speed) linear infinite}
+@keyframes orbit{to{transform:rotate(385deg)}}
+article:after{position:absolute;content:"";inset:0;border-radius:inherit;padding:.42vw;pointer-events:none;
+ background:linear-gradient(112deg,transparent 36%,var(--edge) 46%,#fff 50%,var(--edge) 54%,transparent 64%) 100% 0/300% 100%;
+ -webkit-mask:linear-gradient(#fff 0 0) content-box,linear-gradient(#fff 0 0);
+ -webkit-mask-composite:xor;mask-composite:exclude}
+article.on:after{animation:glint var(--speed) ease-in-out infinite}
+@keyframes glint{70%,100%{background-position:0 0}}
+article[data-tier="4"]{box-shadow:inset 0 0 3vw #feab3938,0 0 1.2vw #ffcc5770}
+article[data-tier="4"] .face:after{content:"♛"}
+header small{color:var(--edge);letter-spacing:.18vw}
+#rank{margin-left:1.6vw;font-size:1.75vw;text-transform:uppercase;letter-spacing:.12vw;padding:.35vw 1vw;color:#121327;border-radius:.65vw;background:var(--edge);font-weight:850}
+i{background:linear-gradient(90deg,#9d72ff,var(--edge))}
+.scenery{display:none}
+.veteran .fort,.music .city,.talk .planet,.regular .comets{display:inline}
+@media(prefers-reduced-motion:reduce){article.on:after,article.on .face:before{animation:none}}
+</style></head>
+<body><article>
+<svg class="sky" viewBox="0 0 800 182" aria-hidden="true">
+<defs>
+<linearGradient id="sky" x2="0" y2="1"><stop stop-color="#251056"/><stop offset=".45" stop-color="var(--sky)"/><stop offset=".82" stop-color="var(--horizon)"/><stop offset="1" stop-color="#16142f"/></linearGradient>
+<linearGradient id="sun" x2="0" y2="1"><stop stop-color="#fff5a8"/><stop offset=".42" stop-color="#ffac69"/><stop offset="1" stop-color="#ff4089"/></linearGradient>
+<linearGradient id="fade"><stop stop-color="#16142f"/><stop offset=".39" stop-color="#16142f"/><stop offset=".72" stop-color="#21093900"/></linearGradient>
+<radialGradient id="glow"><stop stop-color="#ff9d59"/><stop offset="1" stop-color="#ff367800"/></radialGradient>
+<clipPath id="bands"><path d="M500 0h250v76H500zm0 78h250v10H500zm0 13h250v9H500zm0 13h250v8H500zm0 13h250v7H500zm0 13h250v6H500zm0 13h250v5H500z"/></clipPath>
+<pattern id="stars" width="157" height="73" patternUnits="userSpaceOnUse"><path fill="#fff" d="M44 21l1 5 5 1-5 1-1 5-1-5-5-1 5-1z"/><g fill="#e1cfef"><circle cx="87" cy="12" r="1.1"/><circle cx="67" cy="61" r="1.2"/><circle cx="144" cy="41" r="1"/><circle cx="122" cy="22" r=".7"/><circle cx="12" cy="54" r="1"/></g></pattern>
+</defs>
+<path fill="url(#sky)" d="M0 0H800V182H0Z"/><path fill="url(#stars)" d="M0 0H800V99H0Z"/>
+<circle cx="637" cy="97" r="149" fill="url(#glow)"/><circle cx="637" cy="97" r="61" fill="url(#sun)" clip-path="url(#bands)"/>
+<path fill="#6630ad" d="M300 138l128-61 47 28 44-16 46 27 28-8 39 22 45-28 25 7 70-41 28 20v94H300z"/>
+<path fill="#39196f" d="M290 114l180-46 37 29 24 6 55 31 18-5 29 15 26-9 31-23 13-1 40-30 37 14 20-6v93H290z"/>
+<path fill="#a14ade" d="M470 68l37 29 24 6 55 31-59-25-27-6zm273 13-40 30-13 1-31 23 43-18 25-11z"/>
+<g class="scenery planet" transform="translate(545 58) rotate(-23)">
+ <circle r="23" fill="url(#sun)"/><path d="M-21-9Q-67-3-31 4Q0 10 38 3Q54-3 21-7" fill="none" stroke="#fff1d2" stroke-width="3"/>
+ <path d="M-19 0Q-8 17 20 9Q-7 38-19 0" fill="#723d94" opacity=".42"/>
+</g>
+<g class="scenery comets" stroke-linecap="round" stroke="#fff5c3">
+ <path d="M745 49l52-34m-244 9 37-24m99 70 30-19" stroke-width="1.6"/>
+ <path d="M739 48h12m-6-6v12M548 24h10m-5-5v10" stroke-width="2.5"/>
+</g>
+<g class="scenery fort" fill="#231138" stroke="#ffce91" stroke-width=".8">
+ <path d="M697 120V85h-4l8-21 8 21h-4v9h9V68h-4l9-29 10 29h-4v17h10V74h-3l7-21 8 21h-4v35z"/>
+ <path d="M719 40V24l16 5-16 5" fill="#ffdb78"/>
+ <path d="M719 73v6m0 7v5m20-12v5m-38 7v5" stroke-width="2.5"/>
+</g>
+<path fill="#201144" d="M300 130l130-42 63 29 27-1 67 34 62-4 60-20 27-21 25 4 39-35v108H300z"/>
+<g class="scenery city" fill="#181333">
+ <path d="M417 156V115h14v-13h16v26h9V92h15v16h13V74h18v46h7v-17h11v18h12V98h12v31h11v-15h14v23h16v-10h13v38z"/>
+ <path d="M493 76V54m-30 39V80m75 21V88" stroke="#20143a" stroke-width="2"/>
+ <path d="M488 82v29m8-25v39m-34-25v16m76-10v20m24-6v15m-123-23v14m152 6v11" stroke="var(--edge)" stroke-width="3.5" stroke-dasharray="3 4"/>
+</g>
+<path fill="#110f27" d="M300 134l101-38 60 17 42 21 41 2 58 22 55-4 58-19 30-5 55-33v85H300z"/>
+<path fill="url(#fade)" d="M0 0H800V182H0Z"/>
+</svg>
+<header><div class="face"><strong></strong><img alt="" hidden referrerpolicy="no-referrer"></div><div><small>STREAM PASSPORT</small><label id="rank"></label><h1></h1><div id="date"></div></div></header>
+<section><div><b></b>Сообщений</div><div><b></b>Эфиров</div><div><b></b>Подряд</div><div><b></b>Заказов</div></section>
+<footer></footer>
+<aside><div class="disc"></div><div><small>ЛЮБИМЫЙ ИСПОЛНИТЕЛЬ</small><p></p></div><div class="wave"></div></aside><i></i>
+</article>
+<script>
+const card=document.querySelector("article"),bar=document.querySelector("i");
+const icons=[
+ ["#ac96ff","M3 4h18v13H10l-6 4v-4H3z M8 10h.2m3.8 0h.2m3.8 0h.2"],
+ ["#6df4dc","M3 5h18v13H3z M8 22h8 M10 9l5 2.5-5 2.5z"],
+ ["#ffaf62","M13 2C14 9 3 10 5 17a7.5 7.5 0 0 0 14-1c1-5-3-10-6-14z M12 14q-6 7 0 8 6-1 0-8"],
+ ["#f78ed2","M9 17V6l12-3v12 M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0 M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0"],
+ ["#ffd578","M2 6l5 5 5-8 5 8 5-5-3 11H5z M6 21h12"],
+ ["#ff95d8","M3 14v-2a9 9 0 0 1 18 0v2 M3 13h5v8H5q-2 0-2-2z M21 13h-5v8h3q2 0 2-2z"],
+ ["#80f5de","M3 4h18v13H10l-6 4v-4H3z M8 9h8 M8 13h4"],
+ ["#c2aaff","M12 2l3 6 7 1-5 5 1 7-6-3-6 3 1-7-5-5 7-1z"]
+];
+function icon(el,index){
+  const [ink,path]=icons[index];
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><path stroke="black" stroke-width="2.3" stroke-linejoin="round" stroke-linecap="round" fill="none" d="'+path+'"/></svg>';
+  el.style.setProperty("--icon",'url("data:image/svg+xml,'+encodeURIComponent(svg)+'")');
+  el.style.setProperty("--ink",ink);
+}
+document.querySelectorAll("b").forEach(icon);
+document.querySelector(".wave").replaceChildren(...Array.from({length:42},(_,k)=>{
+  const el=document.createElement("em");
+  el.style.height=(.6+Math.abs(Math.sin(k*1.7)*Math.sin(k*.28))*5)+"vw";
+  el.style.animationDelay=(-k*.36)+"s";
+  return el;
+}));
+let until=0, timer;
+function hide(){card.classList.remove("on");until=0;clearTimeout(timer)}
+const face=document.querySelector(".face img");
+let portrait="";
+function setAvatar(url){
+  if(portrait===url)return;
+  portrait=url;
+  face.hidden=true;
+  face.onload=()=>{if(url && portrait===url)face.hidden=false};
+  face.onerror=()=>{face.hidden=true};
+  if(url)face.src=url;
+  else face.removeAttribute("src");
+}
+function render({card:p,until:end,remaining,avatar=""}){
+  if(!p||remaining<=0){hide();return}
+  setAvatar(avatar);
+  if(until===end)return;
+  until=end;
+  card.dataset.tier=String(p.tier??0);
+  document.querySelector("#rank").textContent=p.rarity||"Обычная";
+  for(const [name,active] of Object.entries({veteran:p.streams>=25,music:p.orders>=10,talk:p.messages>=100,regular:p.streak>=3}))
+    card.classList.toggle(name,active);
+  document.querySelector(".face strong").textContent=p.login[0].toUpperCase();
+  document.querySelector("h1").style.fontSize=Math.min(5.7,62/(p.login.length+1))+"vw";
+  document.querySelector("h1").textContent="@"+p.login;
+  document.querySelector("#date").textContent=p.first?"В чате с "+new Date(p.first*1000).toLocaleDateString("ru-RU"):"";
+  document.querySelectorAll("b").forEach((el,k)=>el.textContent=[p.messages,p.streams,p.streak,p.orders][k].toLocaleString("ru-RU"));
+  document.querySelector("footer").replaceChildren(...p.badges.map(text=>{
+    const span=document.createElement("span");icon(span,({"Ветеран канала":4,"Меломан":5,"Собеседник":6,"Завсегдатай":7})[text]??7);
+    span.textContent=text;return span;
+  }));
+  document.querySelector("aside").style.display=p.artist?"flex":"none";
+  document.querySelector("p").textContent=p.artist||"";
+  clearTimeout(timer);
+  timer=setTimeout(hide,remaining*1000);
+  card.classList.add("on");
+  bar.getAnimations().forEach(a=>a.cancel());
+  bar.animate([{transform:"scaleX("+remaining/12+")"},{transform:"scaleX(0)"}],{duration:remaining*1000,fill:"forwards"});
+}
+async function poll(){
+  try{
+    const r=await fetch("/api/passport-display",{cache:"no-store",signal:window.AbortSignal?.timeout?.(2500)});
+    const j=await r.json();if(j.ok)render(j.data);else hide();
+  }catch{hide()}
+  setTimeout(poll,500);
+}
+poll();
+</script>
+<script src="/static/obs-status.js" data-source="passport"></script>
+</body></html>

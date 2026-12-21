@@ -249,6 +249,8 @@
     <div class="card">
       <h3>Плавные переходы</h3>
       <div class="row u-ai-center u-fw-wrap">
+        <label class="switch u-mb-2"><input type="checkbox" data-s="music.smart_crossfade"> Smart Crossfade · автоматически сокращать переход в пределах выбранного времени</label>
+        <label class="switch u-mb-2"><input type="checkbox" data-s="music.adaptive_prefetch"> Адаптивная предзагрузка · 1–4 трека</label>
         <label class="f u-w-230px"><span>Переход между треками: <b id="xf-v"></b></span><input type="range" min="0" max="12" step="1" data-s="music.crossfade" oninput="$('xf-v').textContent=this.value>0?this.value+' сек':'выключен'"></label>
         <span class="muted small grow">Следующий трек скачивается заранее и начинается, пока предыдущий затухает — без тишины между песнями, как на радио. Работает и в программе, и в OBS. Пропуск трека тоже идёт с коротким затуханием, без щелчка.</span>
       </div>
@@ -747,16 +749,35 @@
     <button data-t="health">Производительность</button>
   </div>
   <div data-tab="health" id="health-view" class="hidden">
+    <div id="support-box" class="card">
+      <h3>Поддержка создателя</h3>
+      <p class="small">Только Beg1nnner (Twitch ID 160084618) может запросить версию и статус. Ответы видны всему чату. Категории ошибок, нагрузка и Stream Doctor требуют разрешения на 30 минут. Отчёт отправляется отдельно после просмотра.</p>
+      <p id="support-status" role="status"></p>
+      <button class="sm hidden" data-support="on">Включить</button>
+      <button class="sm hidden" data-support="off">Отключить всё</button>
+      <button class="sm hidden" data-support="revoke">Завершить доступ</button>
+      <details><summary>Журнал поддержки</summary><div class="small muted" id="support-log" style="white-space:pre-wrap"></div></details>
+    </div>
     <div class="card">
       <h3>Производительность</h3>
       <label class="f"><span>Режим панели</span>
-        <select data-s="ui.performance" data-seg><option value="eco">Экономный</option><option value="standard">Стандартный</option><option value="max">Максимальный</option></select>
+        <select data-s="ui.performance" data-seg><option value="auto">Авто</option><option value="eco">Экономный</option><option value="standard">Стандартный</option><option value="max">Максимальный</option></select>
       </label>
       <div class="small muted u-mt-2">Интервал панели и кэш обложек</div>
-      <div class="small muted">1000 ms · 32 MiB &nbsp; / &nbsp; 500 ms · 64 MiB &nbsp; / &nbsp; 250 ms · 128 MiB</div>
+      <div class="small muted">Авто · 250–1000 ms &nbsp; / &nbsp; 1000 ms · 32 MiB &nbsp; / &nbsp; 500 ms · 64 MiB &nbsp; / &nbsp; 250 ms · 128 MiB</div>
       <label class="switch u-mt-3"><input type="checkbox" data-s="ui.compact"> Компактный интерфейс</label>
     </div>
     <div class="card">
+      <label class="switch u-mb-2"><input type="checkbox" data-s="ui.recap_auto"> Stream Recap · сохранять PNG после эфира</label>
+      <label class="switch u-mb-2"><input type="checkbox" data-s="ui.passport_chat"> Показывать карточку в OBS по команде !паспорт</label>
+      <div id="analytics-card" hidden>
+        <h3>Добровольная статистика</h3>
+        <p>Раз в пять минут отправлять на <strong id="analytics-origin"></strong> случайный ID профиля, версию, время работы, статус эфира, активные модули и признак ошибок. История активности хранится до 90 дней. Сообщения и токены не передаются.</p>
+        <label><input id="analytics-channel" type="checkbox"> Также передавать ID текущего канала Twitch для подсчёта уникальных каналов</label>
+        <p id="analytics-state"></p>
+        <button id="analytics-yes" type="button" class="sm">Разрешить</button>
+        <button id="analytics-no" type="button" class="sm">Отключить и удалить данные</button>
+      </div>
       <h3>Диагностика процесса</h3>
       <div id="health-grid"></div><div class="small muted" id="health-errors"></div>
     </div>
@@ -767,7 +788,7 @@
     </div>
     <div class="card">
       <h3>История настроек</h3>
-      <p class="small muted">Последние 10 изменений формы за сеанс. Выберите запись, чтобы отменить её и более поздние изменения. Секреты исключены.</p>
+      <p class="small muted">До 50 изменений формы в этом браузере для текущего профиля. Выберите запись, чтобы отменить её и более поздние изменения. Секреты исключены.</p>
       <div id="pref-history"></div>
     </div>
   </div>
@@ -1132,6 +1153,12 @@
 
   <!-- Статистика стримов -->
   <div data-tab="sstats" class="hidden">
+    <div class="row u-fw-wrap u-mb-2"><b>Stream Passport 2.0</b>
+      <input id="passport-live" placeholder="Логин Twitch" maxlength="26">
+      <button class="sm" onclick="showPassport($('passport-live').value)">Показать в OBS</button>
+      <button class="sm" onclick="api('/passport-hide',{})">Скрыть</button>
+      <button class="sm" onclick="copy(base()+'/passport')">Скопировать адрес OBS</button>
+    </div>
     <div class="row u-mb-4"><select id="ss-days" onchange="loadStreams()" data-seg><option value="7">7 дней</option><option value="30" selected>30 дней</option><option value="90">90 дней</option><option value="365">Год</option></select><span class="grow"></span><span class="muted small">Статистика собирается автоматически, пока программа запущена во время эфира.</span></div>
     <div class="metrics" id="ss-total"><div class="skel"></div></div>
     <div class="card" id="ss-chart-card"><h3 class="card-t">Средний онлайн по стримам</h3><div id="ss-chart" class="u-mt-3"></div></div>
@@ -1401,6 +1428,13 @@
 <script src="/static/extras.js"></script>
 <script src="/static/preview.js"></script>
 <script src="/static/speech.js"></script>
+<aside id="support-request" class="card hidden" role="alert" style="position:fixed;right:20px;bottom:20px;z-index:10000;max-width:350px">
+  <p id="support-prompt"></p>
+  <button class="sm hidden" data-support="grant">Разрешить на 30 минут</button>
+  <button class="sm hidden" data-support="report">Просмотреть отчёт</button>
+  <button class="sm" data-support="revoke">Отклонить и закрыть доступ</button>
+</aside>
+<script src="/static/support.js"></script>
 <script src="/static/startup.js"></script>
 </body>
 </html>

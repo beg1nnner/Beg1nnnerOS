@@ -342,5 +342,6 @@ async function demo() {
 if (DEMO) demo();
 else { loadConfig().then(connect); setInterval(loadConfig, 5000); setInterval(() => { emotesKey = ""; }, 10 * 60 * 1000); }
 </script>
+<script src="/static/obs-status.js" data-source="chat"></script>
 </body>
 </html>

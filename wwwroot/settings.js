@@ -4,6 +4,7 @@ async function loadSettings(keepFocus) {
   const j = await api("/settings");
   if (keepFocus && revision !== editVersion) return;
   for (const k of ["music","alerts"]) if (volumeWrites[k] && S) j.data[k].volume = S[k].volume;
+  if(typeof openHistory==="function") openHistory(j.historyProfile||"");
   BASE = structuredClone(j.data);
   S = j.data; ACCESS = j.access; META.events = j.event_types;
   if (!!(S.ui && S.ui.stream_safe) !== SAFE) safeSet(S.ui && S.ui.stream_safe);

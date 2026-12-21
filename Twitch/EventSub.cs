@@ -83,6 +83,7 @@ public sealed class EventSub
             if (!tw.Streamer.Ready || tw.Streamer.ClientId == "")
             {
                 Connected = false;
+                _hub.Support.Reset();
                 await WaitRestart(5);
                 continue;
             }
@@ -108,6 +109,7 @@ public sealed class EventSub
                 _hub.Log.Error($"EventSub: соединение потеряно ({e.GetType().Name}: {e.Message}). Переподключение…");
             }
             Connected = false;
+            _hub.Support.Reset();
             if (_hub.Health.Token.IsCancellationRequested) return;
             await WaitRestart(backoff * (0.85 + Random.Shared.NextDouble()*0.30));
             backoff = Math.Min(backoff * 2, 60);

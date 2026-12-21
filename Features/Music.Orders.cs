@@ -106,7 +106,7 @@ public sealed partial class Music
             if (hasFile) return new Resolved { Track = info };
         }
         // свободен слот опережающей загрузки — качаем звук тем же запуском, что и сведения
-        var spec = !hasFile && _speculative.Wait(0);
+        var spec = !hasFile && Queue.Count < TargetWindow() && _speculative.Wait(0);
         if (info != null && !spec) return new Resolved { Track = info };   // скачается обычным порядком, когда подойдёт очередь
         var job = _hub.YtDlp.Fetch(url, source, Config.CacheDir, download: spec);
         // сведения уже есть — ждать их от yt-dlp не нужно, нужен только звук

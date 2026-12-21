@@ -51,7 +51,21 @@ public partial class App : Application
 
         try
         {
-            Hub = new Hub();
+            var safe=Array.IndexOf(e.Args,"--safe")>=0 ||
+                (File.Exists(Path.Combine(Config.Profile,"running.flag")) &&
+                MessageBox.Show("Предыдущий сеанс прерван. Запустить без фоновых сервисов и воспроизведения? Очередь останется на диске.",
+                    Config.AppName,MessageBoxButton.YesNo,MessageBoxImage.Question)==MessageBoxResult.Yes);
+            var stamp=Path.Combine(Config.Profile,"migration.version");
+            if (File.Exists(Path.Combine(Config.Profile,"settings.json")) &&
+                (!File.Exists(stamp) || File.ReadAllText(stamp)!=Config.Version+"-local1"))
+                await Backup.CreateAsync("migration");
+            Hub = new Hub { SafeMode=safe };
+            Hub.Support.Confirm=message=>Dispatcher.InvokeAsync(()=>MessageBox.Show(message,
+                "Beg1nnnerOS · Поддержка",MessageBoxButton.YesNo,MessageBoxImage.Question,MessageBoxResult.No)==MessageBoxResult.Yes).Task;
+            Hub.Support.Initialize(()=>MessageBox.Show(Features.CreatorSupport.Notice+
+                "\n\nОК — оставить базовые команды включёнными. Отмена — отключить.",
+                Config.AppName,MessageBoxButton.OKCancel,MessageBoxImage.Information,MessageBoxResult.OK)==MessageBoxResult.OK);
+            File.WriteAllText(stamp,Config.Version+"-local1");
         }
         catch (Exception ex)
         {

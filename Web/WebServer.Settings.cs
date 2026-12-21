@@ -54,7 +54,7 @@ public sealed partial class WebServer
         foreach (var kv in Hotkeys.Actions) actions[kv.Key] = kv.Value.Title;
         return Ok(s, new()
         {
-            ["devices"] = Player.Devices(), ["access"] = Commands.Access, ["hotkey_actions"] = actions, ["event_types"] = events,
+            ["historyProfile"] = Config.ProfileName, ["devices"] = Player.Devices(), ["access"] = Commands.Access, ["hotkey_actions"] = actions, ["event_types"] = events,
         });
     }
 
@@ -142,7 +142,7 @@ public sealed partial class WebServer
                     nw.Obj("shazam")["interval"] = Math.Max(0, Math.Min(60, nw.Int("shazam.interval", 5)));
                     break;
                 case "ui":
-                    if (nw.Str("performance") is not ("eco" or "standard" or "max")) nw["performance"]="standard";
+                    if (nw.Str("performance") is not ("eco" or "standard" or "max" or "auto")) nw["performance"]="standard";
                     if (nw.Str("close_action") is not ("ask" or "tray" or "exit")) nw["close_action"] = "ask";
                     if (nw.Str("language") is not ("ru" or "en")) nw["language"] = "ru";
                     break;

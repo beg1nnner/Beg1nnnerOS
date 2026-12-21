@@ -104,7 +104,7 @@ public sealed partial class WebServer
                     }
                     last = snapshot;
                 }
-                await Task.Delay(delay,ct);
+                await Task.Delay(ctx.Request.Query["mode"]=="auto" ? _hub.Health.Interval : delay,ct);
             }
         }
         catch { }

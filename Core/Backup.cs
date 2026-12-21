@@ -42,6 +42,18 @@ public static class Backup
         try
         {
             var snapshot = Snapshot(ConfigFiles);
+            if (reason=="migration")
+                foreach(var name in snapshot.Keys.ToArray())
+                {
+                    bool Valid(string json) {
+                        try { return JsonNode.Parse(json) is JsonObject; }
+                        catch(System.Text.Json.JsonException) { return false; }
+                    }
+                    if(Valid(snapshot[name])) continue;
+                    var previous=Path.Combine(Config.Profile,name+".previous");
+                    if(File.Exists(previous) && Valid(File.ReadAllText(previous))) snapshot[name]=File.ReadAllText(previous);
+                    else snapshot.Remove(name); // JsonStore сохраняет повреждённый файл отдельно
+                }
             return await Task.Run(()=>Pack(reason,snapshot));
         }
         finally { Busy = false; }

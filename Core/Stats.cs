@@ -36,10 +36,12 @@ public sealed class Stats
         _db = new SqliteConnection($"Data Source={path}");
         _db.Open();
         Exec(@"CREATE TABLE IF NOT EXISTS chat(ts REAL, login TEXT, name TEXT, stream TEXT);
+               CREATE INDEX IF NOT EXISTS chat_login ON chat(login COLLATE NOCASE);
                CREATE INDEX IF NOT EXISTS chat_ts ON chat(ts);
                CREATE INDEX IF NOT EXISTS chat_stream ON chat(stream);
                CREATE TABLE IF NOT EXISTS music(ts REAL, stream TEXT, kind TEXT, status TEXT,
                                                 login TEXT, name TEXT, title TEXT, cost INTEGER);
+               CREATE INDEX IF NOT EXISTS music_login ON music(login COLLATE NOCASE);
                CREATE INDEX IF NOT EXISTS music_ts ON music(ts);
                CREATE TABLE IF NOT EXISTS streams(id TEXT PRIMARY KEY, started REAL, ended REAL, title TEXT, category TEXT,
                                                   peak INTEGER, vsum INTEGER, vcount INTEGER);
@@ -49,6 +51,7 @@ public sealed class Stats
                CREATE INDEX IF NOT EXISTS events_stream ON events(stream);
                CREATE TABLE IF NOT EXISTS played(ts REAL, stream TEXT, vid TEXT, title TEXT, url TEXT, source TEXT,
                                                  requester TEXT, login TEXT, duration INTEGER, fallback INTEGER);
+               CREATE INDEX IF NOT EXISTS played_login ON played(login COLLATE NOCASE);
                CREATE INDEX IF NOT EXISTS played_ts ON played(ts);
                CREATE INDEX IF NOT EXISTS played_stream ON played(stream);
                CREATE TABLE IF NOT EXISTS words(ts REAL, stream TEXT, word TEXT);
@@ -273,6 +276,13 @@ public sealed class Stats
 
     // ---------- расширенная статистика стримов ----------
     /// <summary>Замер зрителей раз в минуту во время эфира; заодно создаёт запись о стриме.</summary>
+    public void StreamStarted(string id,double started,string title,string category)
+    {
+        if(string.IsNullOrEmpty(id)) return;
+        Exec(@"INSERT OR IGNORE INTO streams(id,started,title,category,peak,vsum,vcount)
+            VALUES($id,$st,$t,$c,0,0,0)",("$id",id),("$st",started),("$t",title??""),("$c",category??""));
+    }
+
     public void StreamSample(string id, double started, string title, string category, int viewers)
     {
         if (string.IsNullOrEmpty(id)) return;
@@ -396,7 +406,69 @@ public sealed class Stats
         return d;
     }
 
-    /// <summary>Подробности стрима: график зрителей, топ чата и заказов, лента событий.</summary>
+    /// <summary>Активность зрителя по локальной истории профиля.</summary>
+    public sealed record ViewerCard(string login,object first,object last,long messages,long streams,
+        List<object[]> tracks,long orders,int streak,string[] badges,string artist)
+    {
+        public int tier => (streams>=25?1:0)+(orders>=10?1:0)+(messages>=100?1:0)+(streak>=3?1:0);
+        public string rarity => tier switch {
+            4=>"Легендарная",3=>"Эпическая",2=>"Редкая",1=>"Необычная",_=>"Обычная"
+        };
+    }
+
+    public ViewerCard Passport(string login)
+    {
+        login=login.Trim().TrimStart('@').ToLowerInvariant();
+        if (!System.Text.RegularExpressions.Regex.IsMatch(login,@"^[a-z0-9_]{1,25}$")) return null;
+        var rows=Query(@"SELECT MIN(ts),MAX(ts),COUNT(*),COUNT(DISTINCT CASE WHEN stream NOT LIKE 'session-%' THEN NULLIF(stream,'') END),MAX(name)
+            FROM chat WHERE login=$l COLLATE NOCASE",("$l",login));
+        var r=rows[0];
+        var tracks=Query(@"SELECT title,COUNT(*) n FROM played WHERE login=$l COLLATE NOCASE AND fallback=0
+            GROUP BY title ORDER BY n DESC,MAX(ts) DESC LIMIT 5",("$l",login));
+        if (r[0] is DBNull && tracks.Count==0) return null;
+        var orders=Scalar(@"SELECT COUNT(*) FROM music WHERE login=$l COLLATE NOCASE AND status='ok'
+            AND kind IN ('order','priority')",("$l",login));
+        var streak=0;
+        foreach(var row in Query(@"SELECT id IN (SELECT DISTINCT stream FROM chat WHERE login=$l COLLATE NOCASE)
+            FROM streams ORDER BY started DESC",("$l",login)))
+        {
+            if(Convert.ToInt32(row[0])==0) break;
+            streak++;
+        }
+        var artist=Query(@"SELECT trim(substr(title,1,instr(title,' - ')-1)) FROM played
+            WHERE login=$l COLLATE NOCASE AND fallback=0 AND instr(title,' - ')>1
+            GROUP BY 1 COLLATE NOCASE ORDER BY COUNT(*) DESC,MAX(ts) DESC LIMIT 1",("$l",login));
+        var messages=Convert.ToInt64(r[2]);
+        var streams=Convert.ToInt64(r[3]);
+        var badges=new List<string>();
+        if(streams>=25) badges.Add("Ветеран канала");
+        if(orders>=10) badges.Add("Меломан");
+        if(messages>=100) badges.Add("Собеседник");
+        if(streak>=3) badges.Add("Завсегдатай");
+        if(badges.Count==0) badges.Add("Зритель канала");
+        return new ViewerCard(login,r[0] is DBNull?null:r[0],r[1] is DBNull?null:r[1],messages,streams,
+            tracks,orders,streak,badges.ToArray(),artist.FirstOrDefault()?[0]?.ToString()??"");
+
+    }
+
+    private object Insights(string id,double started)
+    {
+        List<object[]> Rows(string sql)=>Query(sql,("$s",id));
+        var previous=Query(@"SELECT id,started,ended,title,category,peak,vsum,vcount FROM streams
+            WHERE started<$t AND ended IS NOT NULL ORDER BY started DESC LIMIT 1",("$t",started));
+        return new {
+            previous=previous.Count==0?null:Summary(previous[0]),
+            minutes=Query(@"SELECT CAST((ts-$t)/60 AS INTEGER),COUNT(*) FROM chat
+                WHERE stream=$s AND ts>=$t GROUP BY 1 ORDER BY 1",("$s",id),("$t",started)),
+            commands=Rows(@"SELECT lower(word),COUNT(*) n FROM words WHERE stream=$s AND word LIKE '!%'
+                GROUP BY 1 ORDER BY n DESC LIMIT 10"),
+            artists=Rows(@"SELECT trim(substr(title,1,instr(title,' - ')-1)),COUNT(*) n FROM played
+                WHERE stream=$s AND fallback=0 AND instr(title,' - ')>1 GROUP BY 1 COLLATE NOCASE ORDER BY n DESC LIMIT 10"),
+            tracks=Rows("SELECT ts,title FROM played WHERE stream=$s AND fallback=0 ORDER BY ts DESC LIMIT 300"),
+            logins=Rows("SELECT login,COUNT(*) n FROM chat WHERE stream=$s AND login<>'' GROUP BY login ORDER BY n DESC LIMIT 10")
+        };
+    }
+
     public object StreamDetails(string id)
     {
         var rows = Query("SELECT id, started, ended, title, category, peak, vsum, vcount FROM streams WHERE id=$id", ("$id", id));
@@ -413,6 +485,7 @@ public sealed class Stats
             requesters.Add(new object[] { r[0]?.ToString(), Convert.ToInt64(r[1]) });
         return new
         {
+            insights=Insights(id,Convert.ToDouble(rows[0][1])),
             summary = Summary(rows[0]), viewers, events, top_chat = TopChat("stream", id, 10), top_requesters = requesters,
         };
     }

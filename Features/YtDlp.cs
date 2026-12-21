@@ -207,6 +207,11 @@ public sealed class YtDlp
     }
 
     // Известные ошибки YouTube / yt-dlp → понятный текст на русском (для чата и журнала).
+    internal const string FileDenied = "сервер отклонил загрузку аудио (HTTP 403)";
+    internal static bool RetryAudio(string line, bool download, bool retried, YtJob job) =>
+        download && !retried && !job.Cancelled && job.Info.IsCompletedSuccessfully &&
+        job.Id.Length > 0 && line.Contains("403", StringComparison.Ordinal) && Explain(line) == FileDenied;
+
     // Порядок важен: сначала более точные причины.
     private static readonly (string[] Keys, string Text)[] KnownErrors =
     {
@@ -224,7 +229,8 @@ public sealed class YtDlp
         (new[] { "requested format is not available", "no video formats found", "only images are available" },
             "у этого видео не удалось получить звук"),
         (new[] { "http error 429", "too many requests" }, "YouTube временно ограничил запросы. Попробуйте позже"),
-        (new[] { "http error 403", "forbidden" }, "YouTube не отдал файл. Попробуйте ещё раз"),
+        (new[] { "http error 403", "403 forbidden" }, FileDenied),
+        (new[] { "forbidden" }, "сервер отклонил загрузку аудио"),
         (new[] { "unable to extract", "nsig", "signature" }, "YouTube что-то изменил, yt-dlp скоро обновится. Попробуйте позже"),
         (new[] { "ssl", "certificate verify", "eof occurred", "connection reset", "remote end closed" },
             "соединение с YouTube обрывается: мешает VPN, антивирус (проверка HTTPS) или провайдер"),
@@ -410,14 +416,22 @@ public sealed class YtDlp
         var sw = Stopwatch.StartNew();
         try
         {
-            for (var attempt = 0; ; attempt++)
+            try
             {
-                try { await RunJobOnce(job, url, source, cacheDir, download, dir, sw); return; }
-                catch (ResolveException e) when (attempt == 0 && !job.Cancelled && !job.Info.IsCompleted &&
-                                                 e.Message.StartsWith("соединение с YouTube обрывается"))
-                {
-                    await Task.Delay(2000);   // разовый обрыв защищённого соединения — ещё одна попытка
-                }
+                await RunJobOnce(job, url, source, cacheDir, download, dir, sw);
+            }
+            catch (AudioDeniedException) when (!job.Cancelled)
+            {
+                // Сведения уже переданы очереди. Не повторяем поиск и не используем частичный файл.
+                _hub.Log.Add("music", "YouTube · HTTP 403. Повторно проверяю аудиоформаты этого видео.");
+                var video = "https://www.youtube.com/watch?v=" + Uri.EscapeDataString(job.Id);
+                await RunJobOnce(job, video, source, cacheDir, true, Path.Combine(dir, "retry"), sw, true);
+            }
+            catch (ResolveException e) when (!job.Cancelled && !job.Info.IsCompleted &&
+                                              e.Message.StartsWith("соединение с YouTube обрывается"))
+            {
+                await Task.Delay(2000);
+                await RunJobOnce(job, url, source, cacheDir, download, Path.Combine(dir, "retry"), sw, true);
             }
         }
         catch (Exception e)
@@ -432,7 +446,9 @@ public sealed class YtDlp
         }
     }
 
-    private async Task RunJobOnce(YtJob job, string url, string source, string cacheDir, bool download, string dir, Stopwatch sw)
+    private sealed class AudioDeniedException : Exception { }
+
+    private async Task RunJobOnce(YtJob job, string url, string source, string cacheDir, bool download, string dir, Stopwatch sw, bool retried = false)
     {
         var exe = await EnsureExe();
         if (job.Cancelled) throw new ResolveException("загрузка отменена");
@@ -440,6 +456,7 @@ public sealed class YtDlp
         if (download)
         {
             Directory.CreateDirectory(dir);
+            if (retried) args.Add("--check-formats");
             args.AddRange(new[] { "--no-simulate", "-f", AudioFormat, "--no-part", "--no-mtime", "-o", Path.Combine(dir, "yt_%(id)s.%(ext)s") });
         }
         args.Add(url);
@@ -516,12 +533,14 @@ public sealed class YtDlp
                 line = line.Replace("ERROR: ", "");
                 _hub.Log.Add("skip", "yt-dlp: " + (line.Length > 300 ? line[..300] : line));
                 if (job.Info.IsFaulted) await job.Info;   // своя причина (эфир) — её и показываем
+                if (RetryAudio(line, download, retried, job)) throw new AudioDeniedException();
                 throw new ResolveException(Explain(line));
             }
             if (!job.Info.IsCompleted) throw new ResolveException("ничего не найдено");
             var info0 = await job.Info;
             if (!download) { job.FileTcs.TrySetResult(""); return; }
-            var file = Directory.Exists(dir) ? Directory.GetFiles(dir, "yt_*").FirstOrDefault(f => new FileInfo(f).Length > 0) : null;
+            var file = Directory.Exists(dir) ? Directory.GetFiles(dir, "yt_*").FirstOrDefault(f =>
+                Path.GetFileNameWithoutExtension(f) == "yt_" + info0.Vid && new FileInfo(f).Length > 0) : null;
             if (file == null) throw new ResolveException("yt-dlp не сохранил аудио");
             var dest = Path.Combine(cacheDir, Path.GetFileName(file));
             File.Move(file, dest, true);

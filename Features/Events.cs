@@ -260,7 +260,7 @@ public sealed class StreamState
             Title = s.Str("title");
             Category = s.Str("game_name");
             // замер зрителей для статистики стримов — не чаще раза в 50 секунд
-            if (ActionLog.Now - _lastSample >= 50)
+            if (StreamId != oldId || ActionLog.Now - _lastSample >= 50)
             {
                 _lastSample = ActionLog.Now;
                 try { _hub.Stats.StreamSample(StreamId, StartedAt ?? ActionLog.Now, Title, Category, s.Int("viewer_count")); }
@@ -271,7 +271,7 @@ public sealed class StreamState
         {
             if (wasLive && oldId != "")
             {
-                _hub.Stats.StreamEnded(oldId);
+                _hub.FinishStream(oldId);
                 _hub.Loop.Start(() => _hub.Announce.OnOffline(oldId));
             }
             Live = false;
@@ -321,15 +321,17 @@ public sealed class StreamState
             Live = true;
             StreamId = ev.Str("id");
             StartedAt = ev.Str("started_at") != "" ? ParseTs(ev.Str("started_at")) : ActionLog.Now;
+            _hub.Stats.StreamStarted(StreamId,StartedAt??ActionLog.Now,Title,Category);
+            _lastSample=0;
             await WentLive(true);
         }
         else if (stype == "stream.offline")
         {
-            if (StreamId != "")
+            if (Live && StreamId != "")
             {
-                _hub.Stats.StreamEnded(StreamId);
+                _hub.FinishStream(StreamId);
                 var sid = StreamId;
-                if (Live) _hub.Loop.Start(() => _hub.Announce.OnOffline(sid));
+                _hub.Loop.Start(() => _hub.Announce.OnOffline(sid));
             }
             Live = false;
             _hub.Log.Add("system", "Трансляция завершена");

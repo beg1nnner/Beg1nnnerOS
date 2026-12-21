@@ -66,7 +66,8 @@ public sealed partial class Music
             };
             var tmp = QueueFile + ".tmp";
             File.WriteAllText(tmp, js.ToJsonString());
-            File.Move(tmp, QueueFile, true);
+            if (File.Exists(QueueFile)) File.Replace(tmp, QueueFile, QueueFile+".prev");
+            else File.Move(tmp, QueueFile);
             _savedSig = sig; _savedPos = pos;
         }
         catch (Exception e) { _hub.Log.Add("skip", "Сохранение очереди: " + e.Message); }
@@ -86,8 +87,19 @@ public sealed partial class Music
     {
         try
         {
-            if (!File.Exists(QueueFile)) return;
-            var js = JsonNode.Parse(File.ReadAllText(QueueFile));
+            JsonObject Read(string path) {
+                var state=JsonNode.Parse(File.ReadAllText(path)) as JsonObject;
+                if (state?["queue"] is not JsonArray || state.Num("saved")<=0)
+                    throw new InvalidDataException("Снимок очереди повреждён");
+                return state;
+            }
+            if (!File.Exists(QueueFile) && !File.Exists(QueueFile+".prev")) return;
+            JsonObject js;
+            try { js=Read(QueueFile); }
+            catch(Exception) when (File.Exists(QueueFile+".prev")) {
+                js=Read(QueueFile+".prev");
+                _hub.Log.Add("music","Использована предыдущая копия очереди");
+            }
             // недавно сыгранные заказы — для защиты от повторов (переживают перезапуск независимо от восстановления очереди)
             foreach (var r in js["recent"] as JsonArray ?? new JsonArray())
                 if (ActionLog.Now - r.Num("ts") < 24 * 3600)

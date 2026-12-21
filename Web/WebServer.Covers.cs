@@ -33,7 +33,7 @@ public sealed partial class WebServer
     {
         lock (_covers)
         {
-            _coverLimit = _hub.S.Str("ui.performance") switch { "eco"=>32, "max"=>128, _=>64 };
+            _coverLimit = _hub.S.Str("ui.performance") switch { "auto"=>_hub.Health.Interval==1000?32:64, "eco"=>32, "max"=>128, _=>64 };
             EvictCovers();
         }
     }
