@@ -14,5 +14,6 @@ assert.ok(read('Features/DonationAlerts.cs').includes('AddDonationTrack'));
 assert.match(v, /StripDonatedContributions\(st\)/);
 const panel = read('wwwroot/panel.html');
 for (const token of ['gv-luck','gv-subs','gv-reward','data-vw="giveaway"','data-vw="donation','data-s="wheel.donation']) assert.ok(!panel.includes(token), token);
-assert.match(read('Core/Config.cs'), /Version = "2\.7\.5"/);
+const releaseVersion = read('Beg1nnnerOS.csproj').match(/<Version>(\d+\.\d+\.\d+)<\/Version>/)[1];
+assert.ok(read('Core/Config.cs').includes('Version = "' + releaseVersion + '"'));
 console.log('Free entry, equal draw, legacy migration and removed payment paths PASS');
