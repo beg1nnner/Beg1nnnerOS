@@ -167,7 +167,8 @@ async function consentInfo(enabled){
     consentSignature=key;
     check.disabled=!s.ready;
     $("analytics-origin").textContent=s.origin;
-    $("analytics-state").textContent=(s.enabled?"Включено · ":"")+s.status;
+    $("analytics-state").textContent=(s.enabled?"Включено · ":"")+s.status+(s.enabled&&!s.tracks?" · Чтобы добавить счётчик треков, нажмите «Применить».":"");
+    $("analytics-yes").disabled=s.pending;
     $("analytics-yes").textContent=s.enabled?"Применить":"Разрешить";
     $("analytics-no").hidden=!s.enabled&&!s.pending;
     $("analytics-yes").onclick=()=>consentInfo(true);

@@ -542,6 +542,7 @@ public sealed partial class Music
         if (path == null || Current != t) return;
         await WaitQuickGain(t, path);
         if (Current != t) return;
+        var resumed = StartPosition(t)>0;
         var ok = TryStart(t, path, out var err);
         if (!ok)
         {
@@ -570,6 +571,7 @@ public sealed partial class Music
             _hub.Stats.Played(_hub.Stream.Key, t.Vid, t.Title, url, t.Source, t.Requester, t.Login, t.Duration, t.Fallback);
         }
         catch (Exception e) { _hub.Log.Add("skip", "История треков: " + e.Message); }
+        if (!resumed) _hub.Analytics.TrackStarted();
         RememberPlayed(t);
         _hub.Log.Add("music", $"Играет: {t.Title}" + (t.Requester != "" ? $" (заказ {t.Requester})" : ""));
         ShowToast($"♪ {t.Title}");

@@ -15,7 +15,9 @@ public sealed class Telemetry
     private readonly Hub hub;
     private readonly string origin;
     private readonly string file=Path.Combine(Config.Profile,"analytics-consent.json");
-    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel);
+    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null);
+    private static int Today=>(int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds()/86400);
+    private const string DefaultOrigin="https://5.182.38.66";
     private Consent state;
     private readonly HttpClient client=new(new HttpClientHandler { AllowAutoRedirect=false,UseCookies=false })
         {Timeout=TimeSpan.FromSeconds(8)};
@@ -29,7 +31,8 @@ public sealed class Telemetry
     {
         hub=owner;
         try {
-            var url=File.ReadAllText(Path.Combine(AppContext.BaseDirectory,"analytics-endpoint.txt")).Trim();
+            var path=Path.Combine(AppContext.BaseDirectory,"analytics-endpoint.txt");
+            var url=File.Exists(path)?File.ReadAllText(path).Trim():DefaultOrigin;
             if(!Uri.TryCreate(url,UriKind.Absolute,out var uri) || uri.Scheme!="https" ||
                 uri.UserInfo!="" || uri.PathAndQuery!="/" || uri.Fragment!="") return;
             origin=uri.GetLeftPart(UriPartial.Authority);
@@ -52,16 +55,32 @@ public sealed class Telemetry
     public object Info()=>new {
         origin,enabled=state?.Enabled==true,
         channel=CurrentChannel!="" && state?.Channel==CurrentChannel,
-        ready=CurrentChannel!="",status,pending=state?.Enabled==false
+        tracks=state?.Plays!=null,ready=CurrentChannel!="",status,pending=state?.Enabled==false
     };
+
+    private void Save(Consent updated)
+    {
+        File.WriteAllText(file+".tmp",JsonSerializer.Serialize(updated));
+        File.Move(file+".tmp",file,true);
+    }
+
+    internal void TrackStarted()
+    {
+        if(hub.SafeMode || state?.Enabled!=true || state.Plays==null)return;
+        try {
+            state.Plays.Record(Today);
+            Save(state);
+        } catch { hub.Log.Add("skip","Не удалось сохранить счётчик воспроизведений"); }
+    }
 
     public async Task Set(bool enabled,bool channel)
     {
         if(origin==null || hub.SafeMode) throw new UserError("Нет адреса аналитики или включён безопасный режим");
         if(enabled && channel && CurrentChannel=="") throw new UserError("Сначала подключите Twitch");
-        var updated=new Consent(origin,state?.Id??Guid.NewGuid(),enabled,enabled&&channel?CurrentChannel:"");
-        File.WriteAllText(file+".tmp",JsonSerializer.Serialize(updated));
-        File.Move(file+".tmp",file,true);
+        if(enabled && state?.Enabled==false)throw new UserError("Дождитесь удаления предыдущих данных");
+        var updated=new Consent(origin,state?.Id??Guid.NewGuid(),enabled,enabled&&channel?CurrentChannel:"",
+            enabled ? state?.Plays??new PlayCounts() : null);
+        Save(updated);
         state=updated;
         modules.Clear();
         errors=hub.Log.Errors;
@@ -87,14 +106,29 @@ public sealed class Telemetry
                 var before=hub.Log.Errors;
                 modules.Clear();
                 using var result=await client.PostAsJsonAsync(origin+(s.Enabled?"/v1/heartbeat":"/v1/forget"),body,hub.Health.Token);
-                if(state!=s)return;
+                if(!ReferenceEquals(state,s))return;
                 if(result.StatusCode!=System.Net.HttpStatusCode.NoContent) throw new HttpRequestException();
                 if(!s.Enabled) {
                     File.Delete(file);state=null;status="Отключено, записи удалены";
                 } else {
-                    errors=before;status="Отправлено в "+DateTime.Now.ToString("HH:mm");
+                    errors=before;
+                    if(s.Plays!=null){
+                        foreach(var entry in s.Plays.Pending(Today)){
+                            if(!ReferenceEquals(state,s))return;
+                            using var reply=await client.PostAsJsonAsync(origin+"/v1/plays",
+                                new {installation_id=s.Id,day=entry.Key,count=entry.Value},hub.Health.Token);
+                            if(!ReferenceEquals(state,s))return;
+                            if(reply.StatusCode!=System.Net.HttpStatusCode.NoContent){
+                                status="Основная статистика отправлена. Счётчик треков ожидает обновления сервера или повтора";
+                                return;
+                            }
+                            s.Plays.Acknowledge(entry.Key,entry.Value);
+                        }
+                    }
+                    status="Отправлено в "+DateTime.Now.ToString("HH:mm");
                 }
             } catch {
+                if(!ReferenceEquals(state,s))return;
                 status=s.Enabled?"Сервер недоступен":"Отключено, удаление ожидает связи";
             }
         } finally {sending.Release();}
