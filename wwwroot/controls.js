@@ -167,7 +167,13 @@ async function loadChangelog() {
   if (CHL_DONE) return;
   let r; try { r = await api("/changelog"); } catch (e) { return; }
   CHL_DONE = true;
-  $("chl").innerHTML = (r.items || []).slice(0, 4).map(v => `<div class="chl-v"><span class="pill">${esc(v.version)}</span><div class="chl-body">${v.note ? `<p class="chl-note">${ICON.heart || ""}<span>${esc(v.note)}</span></p>` : ""}<ul>${v.items.slice(0, 4).map(x => `<li>${esc(x)}</li>`).join("")}</ul></div></div>`).join("")
+  const list = items => `<ul>${items.map(x => `<li>${esc(x)}</li>`).join("")}</ul>`;
+  $("chl").innerHTML = (r.items || []).slice(0, 4).map(v => {
+    const more = v.items.length > 4
+      ? `<details><summary>Ещё изменения (${v.items.length - 4})</summary>${list(v.items.slice(4))}</details>` : "";
+    const note = v.note ? `<p class="chl-note">${ICON.heart || ""}<span>${esc(v.note)}</span></p>` : "";
+    return `<div class="chl-v"><span class="pill">${esc(v.version)}</span><div class="chl-body">${note}${list(v.items.slice(0, 4))}${more}</div></div>`;
+  }).join("")
     || '<span class="muted small">История изменений недоступна</span>';
 }
 // ---------- сегмент-переключатели ----------
