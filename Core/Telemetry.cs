@@ -15,7 +15,7 @@ public sealed class Telemetry
     private readonly Hub hub;
     private readonly string origin;
     private readonly string file=Path.Combine(Config.Profile,"analytics-consent.json");
-    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null);
+    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null,string ListedId="");
     private static int Today=>(int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds()/86400);
     private const string DefaultOrigin="https://5.182.38.66";
     private Consent state;
@@ -52,7 +52,12 @@ public sealed class Telemetry
     }
 
     private string CurrentChannel=>hub.Twitch.Streamer.Ready?hub.Twitch.Streamer.UserId:"";
+    private string CurrentLogin=>CurrentChannel==""?"":hub.Twitch.Streamer.Login?.ToLowerInvariant()??"";
+    private string lastListing="";
+    private string PublicLogin(Consent s)=>s?.Enabled==true && s.ListedId!="" &&
+        s.ListedId==CurrentChannel && hub.Stream.Live ? CurrentLogin : "";
     public object Info()=>new {
+        login=CurrentLogin,listed=CurrentChannel!="" && state?.ListedId==CurrentChannel,
         origin,enabled=state?.Enabled==true,
         channel=CurrentChannel!="" && state?.Channel==CurrentChannel,
         tracks=state?.Plays!=null,ready=CurrentChannel!="",status,pending=state?.Enabled==false
@@ -73,13 +78,15 @@ public sealed class Telemetry
         } catch { hub.Log.Add("skip","Не удалось сохранить счётчик воспроизведений"); }
     }
 
-    public async Task Set(bool enabled,bool channel)
+    public async Task Set(bool enabled,bool channel,string listing="")
     {
         if(origin==null || hub.SafeMode) throw new UserError("Нет адреса аналитики или включён безопасный режим");
+        if(enabled && listing!="" && (CurrentLogin=="" || CurrentLogin!=listing))
+            throw new UserError("Канал изменился. Обновите настройки и подтвердите канал ещё раз");
         if(enabled && channel && CurrentChannel=="") throw new UserError("Сначала подключите Twitch");
         if(enabled && state?.Enabled==false)throw new UserError("Дождитесь удаления предыдущих данных");
         var updated=new Consent(origin,state?.Id??Guid.NewGuid(),enabled,enabled&&channel?CurrentChannel:"",
-            enabled ? state?.Plays??new PlayCounts() : null);
+            enabled ? state?.Plays??new PlayCounts() : null,enabled && listing!=""?CurrentChannel:"");
         Save(updated);
         state=updated;
         modules.Clear();
@@ -103,10 +110,24 @@ public sealed class Telemetry
                     twitch_id=s.Channel!="" && s.Channel==CurrentChannel?s.Channel:null,
                     errors=hub.Log.Errors>errors
                 } : new { installation_id=s.Id };
+                lastListing=PublicLogin(s);
+                if(lastListing!=""){
+                    var payload=JsonSerializer.SerializeToNode(body).AsObject();
+                    payload["public_login"]=lastListing;
+                    body=payload;
+                }
                 var before=hub.Log.Errors;
                 modules.Clear();
                 using var result=await client.PostAsJsonAsync(origin+(s.Enabled?"/v1/heartbeat":"/v1/forget"),body,hub.Health.Token);
                 if(!ReferenceEquals(state,s))return;
+                if(result.StatusCode==System.Net.HttpStatusCode.UnprocessableEntity && lastListing!=""){
+                    var payload=(System.Text.Json.Nodes.JsonObject)body;
+                    payload.Remove("public_login");
+                    using var fallback=await client.PostAsJsonAsync(origin+"/v1/heartbeat",payload,hub.Health.Token);
+                    if(!ReferenceEquals(state,s))return;
+                    status=fallback.IsSuccessStatusCode?"Сервер принял статистику без ссылки. Обновите Analytics.":"Ошибка отправки";
+                    return;
+                }
                 if(result.StatusCode!=System.Net.HttpStatusCode.NoContent) throw new HttpRequestException();
                 if(!s.Enabled) {
                     File.Delete(file);state=null;status="Отключено, записи удалены";
@@ -146,7 +167,7 @@ public sealed class Telemetry
                 if(hub.Captions.Running)modules.Add("captions");
                 if(hub.EventSub.Connected)modules.Add("twitch");
             }
-            if(state!=null && Environment.TickCount64>=next) await Send();
+            if(state!=null && (Environment.TickCount64>=next || lastListing!=PublicLogin(state))) await Send();
             await Task.Delay(5000,hub.Health.Token);
         }
     }

@@ -157,13 +157,19 @@ async function consentInfo(enabled){
   const card=$("analytics-card");
   if(!card||DEMO.on||consentBusy||card.contains(document.activeElement)&&enabled===undefined)return;
   consentBusy=true;
-  const check=$("analytics-channel");
+  const check=$("analytics-channel"),listing=$("analytics-listing");
   try{
-    const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked});
+    const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked,listing:enabled&&listing.checked?listing.value:""});
     card.hidden=!s.origin;
     if(!s.origin)return;
-    const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready]);
-    if(key!==consentSignature||enabled!==undefined)check.checked=s.channel;
+    const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready,s.login,s.listed]);
+    if(key!==consentSignature||enabled!==undefined){
+      check.checked=s.channel;
+      listing.checked=s.listed;
+      listing.value=s.login||"";
+      $("analytics-login").textContent=s.login?"twitch.tv/"+s.login:"на канал Twitch";
+    }
+    listing.disabled=!s.login;
     consentSignature=key;
     check.disabled=!s.ready;
     $("analytics-origin").textContent=s.origin;

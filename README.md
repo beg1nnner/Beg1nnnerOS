@@ -9,7 +9,7 @@
 💬 Идеи и сообщения об ошибках — в Telegram: [@Beg1nnner](https://t.me/Beg1nnner) ·
 💜 [Поблагодарить разработчика](https://www.donationalerts.com/r/beginner24)
 
-## Beg1nnnerOS 2.7.7
+## Beg1nnnerOS 2.7.8
 
 [Музыка, карточки Stream Passport в OBS, Stream Recap и диагностика](ENHANCED.md). При обновлении сохраните копию профиля `%LOCALAPPDATA%\Beg1nnnerOS` или каталога `HUB_PROFILE`.
 
@@ -283,7 +283,7 @@ $env:HUB_PROFILE = Join-Path $env:TEMP ("Beg1nnnerOS-test-" + [guid]::NewGuid())
 1. Установите [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0) (x64)
    и [Inno Setup 6](https://jrsoftware.org/isdl.php).
 2. Запустите `build.bat`. Он соберёт программу и установщик.
-3. Готовый установщик: `installer\Output\Beg1nnnerOS-Setup-2.7.7.exe`.
+3. Готовый установщик: `installer\Output\Beg1nnnerOS-Setup-2.7.8.exe`.
 
 **Вариант Б — без установки .NET (GitHub Actions)**
 
