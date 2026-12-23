@@ -764,6 +764,20 @@ function streamInsights({summary:s,insights:i,events}) {
       details.textContent=p.rarity+" · Заказов "+p.orders+" · Серия эфиров "+p.streak+" · Исполнитель "+(p.artist||"—")+" · "+p.badges.join(" · ");
       const show=document.createElement("button");show.className="sm";show.textContent="Показать в OBS";
       show.onclick=()=>showPassport(p.login);out.append(details,show);
+      const channel=ST?.ready?.streamer?.login?.toLowerCase();
+      if(channel){
+        const exportCard=document.createElement("button");
+        exportCard.className="sm";exportCard.type="button";exportCard.textContent="Паспорт для зрителя · JSON";
+        exportCard.onclick=()=>{
+          const {login,messages,streams,orders,streak}=p;
+          const file=new Blob([JSON.stringify({login,channel,messages,streams,orders,streak})],{type:"application/json"});
+          const a=document.createElement("a");
+          a.href=URL.createObjectURL(file);a.download="passport-"+login+".json";a.click();
+          setTimeout(()=>URL.revokeObjectURL(a.href),3000);
+          toast("Передайте файл лично зрителю. Он сможет добавить его на странице /passport после входа через Twitch.");
+        };
+        out.append(exportCard);
+      }
     }catch{if(id===seq)out.textContent="Не удалось получить карточку"}
   };
   for(const [login] of i.logins){

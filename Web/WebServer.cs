@@ -226,7 +226,7 @@ public sealed partial class WebServer
                 !string.Equals(c.Request.Headers.Origin.ToString(),c.Request.Scheme+"://"+c.Request.Host,StringComparison.OrdinalIgnoreCase)
                 || c.Request.Host.Host is not ("localhost" or "127.0.0.1" or "[::1]"))
                 return Results.StatusCode(403);
-            await _hub.Analytics.Set(b.Bool("enabled"),b.Bool("channel"),b.Str("listing"));
+            await _hub.Analytics.Set(b.Bool("enabled"),b.Bool("channel"),b.Str("listing"),b.Bool("community"));
             return Ok(_hub.Analytics.Info());
         }));
         static bool LocalSupport(HttpContext c) =>

@@ -159,12 +159,13 @@ async function consentInfo(enabled){
   consentBusy=true;
   const check=$("analytics-channel"),listing=$("analytics-listing");
   try{
-    const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked,listing:enabled&&listing.checked?listing.value:""});
+    const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked,community:enabled&&$("analytics-community").checked,listing:enabled&&listing.checked?listing.value:""});
     card.hidden=!s.origin;
     if(!s.origin)return;
-    const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready,s.login,s.listed]);
+    const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready,s.login,s.listed,s.community]);
     if(key!==consentSignature||enabled!==undefined){
       check.checked=s.channel;
+      $("analytics-community").checked=s.community;
       listing.checked=s.listed;
       listing.value=s.login||"";
       $("analytics-login").textContent=s.login?"twitch.tv/"+s.login:"на канал Twitch";

@@ -3,7 +3,6 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Net.Http;
-using System.Net.Http.Json;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -15,7 +14,7 @@ public sealed class Telemetry
     private readonly Hub hub;
     private readonly string origin;
     private readonly string file=Path.Combine(Config.Profile,"analytics-consent.json");
-    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null,string ListedId="");
+    private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null,string ListedId="",CommunityCounts Community=null);
     private static int Today=>(int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds()/86400);
     private const string DefaultOrigin="https://5.182.38.66";
     private Consent state;
@@ -45,7 +44,7 @@ public sealed class Telemetry
     internal string Endpoint => origin;
     internal async Task<string> SendSupport(object data)
     {
-        using var response=await client.PostAsJsonAsync(origin+"/v1/support",data,hub.Health.Token);
+        using var response=await AnalyticsHttp.Post(client,origin+"/v1/support",data,hub.Health.Token);
         response.EnsureSuccessStatusCode();
         using var doc=JsonDocument.Parse(await response.Content.ReadAsStringAsync(hub.Health.Token));
         return Guid.Parse(doc.RootElement.GetProperty("ticket").GetString()).ToString("N")[..10];
@@ -60,7 +59,7 @@ public sealed class Telemetry
         login=CurrentLogin,listed=CurrentChannel!="" && state?.ListedId==CurrentChannel,
         origin,enabled=state?.Enabled==true,
         channel=CurrentChannel!="" && state?.Channel==CurrentChannel,
-        tracks=state?.Plays!=null,ready=CurrentChannel!="",status,pending=state?.Enabled==false
+        community=state?.Community!=null,tracks=state?.Plays!=null,ready=CurrentChannel!="",status,pending=state?.Enabled==false
     };
 
     private void Save(Consent updated)
@@ -78,7 +77,15 @@ public sealed class Telemetry
         } catch { hub.Log.Add("skip","Не удалось сохранить счётчик воспроизведений"); }
     }
 
-    public async Task Set(bool enabled,bool channel,string listing="")
+    private bool dirty;
+    internal void Count(Metric metric)
+    {
+        if(hub.SafeMode || state?.Enabled!=true || state.Community==null)return;
+        state.Community.Record(Today,metric);
+        dirty=true;
+    }
+
+    public async Task Set(bool enabled,bool channel,string listing="",bool community=false)
     {
         if(origin==null || hub.SafeMode) throw new UserError("Нет адреса аналитики или включён безопасный режим");
         if(enabled && listing!="" && (CurrentLogin=="" || CurrentLogin!=listing))
@@ -86,7 +93,8 @@ public sealed class Telemetry
         if(enabled && channel && CurrentChannel=="") throw new UserError("Сначала подключите Twitch");
         if(enabled && state?.Enabled==false)throw new UserError("Дождитесь удаления предыдущих данных");
         var updated=new Consent(origin,state?.Id??Guid.NewGuid(),enabled,enabled&&channel?CurrentChannel:"",
-            enabled ? state?.Plays??new PlayCounts() : null,enabled && listing!=""?CurrentChannel:"");
+            enabled ? state?.Plays??new PlayCounts() : null,enabled && listing!=""?CurrentChannel:"",
+            enabled && community?state?.Community??new CommunityCounts():null);
         Save(updated);
         state=updated;
         modules.Clear();
@@ -118,17 +126,17 @@ public sealed class Telemetry
                 }
                 var before=hub.Log.Errors;
                 modules.Clear();
-                using var result=await client.PostAsJsonAsync(origin+(s.Enabled?"/v1/heartbeat":"/v1/forget"),body,hub.Health.Token);
+                using var result=await AnalyticsHttp.Post(client,origin+(s.Enabled?"/v1/heartbeat":"/v1/forget"),body,hub.Health.Token);
                 if(!ReferenceEquals(state,s))return;
                 if(result.StatusCode==System.Net.HttpStatusCode.UnprocessableEntity && lastListing!=""){
                     var payload=(System.Text.Json.Nodes.JsonObject)body;
                     payload.Remove("public_login");
-                    using var fallback=await client.PostAsJsonAsync(origin+"/v1/heartbeat",payload,hub.Health.Token);
+                    using var fallback=await AnalyticsHttp.Post(client,origin+"/v1/heartbeat",payload,hub.Health.Token);
                     if(!ReferenceEquals(state,s))return;
                     status=fallback.IsSuccessStatusCode?"Сервер принял статистику без ссылки. Обновите Analytics.":"Ошибка отправки";
                     return;
                 }
-                if(result.StatusCode!=System.Net.HttpStatusCode.NoContent) throw new HttpRequestException();
+                if(result.StatusCode!=System.Net.HttpStatusCode.NoContent) throw new HttpRequestException(null,null,result.StatusCode);
                 if(!s.Enabled) {
                     File.Delete(file);state=null;status="Отключено, записи удалены";
                 } else {
@@ -136,21 +144,36 @@ public sealed class Telemetry
                     if(s.Plays!=null){
                         foreach(var entry in s.Plays.Pending(Today)){
                             if(!ReferenceEquals(state,s))return;
-                            using var reply=await client.PostAsJsonAsync(origin+"/v1/plays",
+                            using var reply=await AnalyticsHttp.Post(client,origin+"/v1/plays",
                                 new {installation_id=s.Id,day=entry.Key,count=entry.Value},hub.Health.Token);
                             if(!ReferenceEquals(state,s))return;
                             if(reply.StatusCode!=System.Net.HttpStatusCode.NoContent){
-                                status="Основная статистика отправлена. Счётчик треков ожидает обновления сервера или повтора";
+                                status=$"Основная статистика отправлена. Счётчик треков · HTTP {(int)reply.StatusCode}";
                                 return;
                             }
                             s.Plays.Acknowledge(entry.Key,entry.Value);
                         }
                     }
+                    if(s.Community!=null){
+                        foreach(var entry in s.Community.Pending(Today)){
+                            var v=entry.Value;
+                            using var response=await AnalyticsHttp.Post(client,origin+"/v1/usage",new {
+                                installation_id=s.Id,day=entry.Key,messages=v.Messages,commands=v.Commands,passports=v.Passports
+                            },hub.Health.Token);
+                            if(!ReferenceEquals(state,s))return;
+                            if(response.StatusCode!=System.Net.HttpStatusCode.NoContent){
+                                status=$"Основная статистика отправлена. Дополнительные счётчики · HTTP {(int)response.StatusCode}";
+                                return;
+                            }
+                            s.Community.Accept(entry.Key,v);
+                        }
+                    }
                     status="Отправлено в "+DateTime.Now.ToString("HH:mm");
                 }
-            } catch {
+            } catch (Exception e) {
                 if(!ReferenceEquals(state,s))return;
-                status=s.Enabled?"Сервер недоступен":"Отключено, удаление ожидает связи";
+                status=(s.Enabled?"":"Удаление ожидает связи · ")+AnalyticsHttp.Describe(e);
+                hub.Log.Add("skip","Analytics · "+status);
             }
         } finally {sending.Release();}
     }
@@ -159,6 +182,10 @@ public sealed class Telemetry
     {
         errors=hub.Log.Errors;
         while(!hub.Health.Token.IsCancellationRequested) {
+            if(dirty && state!=null) {
+                try { Save(state); dirty=false; }
+                catch { status="Не удалось сохранить счётчики"; }
+            }
             if(state?.Enabled==true) {
                 if(hub.Music.Current!=null && !hub.Music.Loading)modules.Add("music");
                 if(hub.Music.ObsConnected)modules.Add("obs");

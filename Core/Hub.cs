@@ -179,6 +179,7 @@ public sealed class Hub
     private double _cardUntil;
     public void ShowCard(Stats.ViewerCard p)
     {
+        Analytics.Count(Metric.Passport);
         _card=new {p.login,p.messages,p.streams,p.orders,p.streak,p.badges,p.artist,p.first,p.tier,p.rarity};
         _cardUntil=ActionLog.Now+12;
         _avatar="";
@@ -323,6 +324,7 @@ public sealed class Hub
             UserId = uid, Login = ev.Str("chatter_user_login"), Name = ev.Str("chatter_user_name"), Text = text,
             MessageId = mid, Badges = badges, ReplyBody = reply.Str("parent_message_body"), ReplyUser = reply.Str("parent_user_name"),
         };
+        Analytics.Count(Metric.Message);
         Stats.Chat(msg.Login, msg.Name, Stream.Key, msg.Text);
         ViewerWheel.Seen(msg.Login);   // «был в чате N минут назад» для победителя колеса зрителей
         Timers.OnChatMessage();

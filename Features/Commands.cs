@@ -381,6 +381,7 @@ public sealed class Commands
             var tpl = cmd.Str("template", "{result}");
             reply = Render(tpl == "" ? "{result}" : tpl, ctx, cmd.Int("random_max", 100));
         }
+        _hub.Analytics.Count(Beg1nnnerOS.Core.Metric.Command);
         log.Add("command", $"{name} от {msg.Login}");
         await _hub.Twitch.SendChat(reply);
     }
