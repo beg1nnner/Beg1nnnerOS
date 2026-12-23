@@ -402,11 +402,11 @@ setTimeout(() => loadPro().then(() => {
 }), 2500);
 
 // ================= ОПРОСЫ И ПРОГНОЗЫ =================
-let VT = null, VT_T = null, VT_PICK = "", VT_BUSY = false;
+let VT = null, VT_T = null, VT_BUSY = false;
 const VT_HIDE = new Set();   // скрытые итоги (только в этой вкладке)
 function vtOpen() {
   $("vt-url").textContent = base() + "/votes";
-  if (!$("vt-popts").children.length) { vtSetOpts("vt-popts", ["", ""], 5); vtSetOpts("vt-ropts", ["Да", "Нет"], 10); }
+  if (!$("vt-popts").children.length) { vtSetOpts("vt-popts", ["", ""], 5); }
   vtLoad(true);
   clearInterval(VT_T);
   VT_T = setInterval(() => { if ($("p-votes").classList.contains("hidden")) { clearInterval(VT_T); VT_T = null; return; } vtLoad(); }, 2000);
@@ -442,42 +442,33 @@ function vtDelOpt(box, b) {
 const vtVals = box => [...$(box).querySelectorAll(".vt-opt input")].map(i => i.value.trim()).filter(Boolean);
 function vtCount() {
   $("vt-pq-n").textContent = $("vt-pq").value.length ? `${$("vt-pq").value.length}/60` : "";
-  $("vt-rq-n").textContent = $("vt-rq").value.length ? `${$("vt-rq").value.length}/45` : "";
 }
 function vtSelect(id, v) { const el = $(id); if (![...el.options].some(o => o.value == v)) el.insertAdjacentHTML("beforeend", `<option value="${v}">${v} сек</option>`); el.value = v; }
 function vtUseTpl(kind, i) {
-  const t = (kind === "poll" ? VT.templates.polls : VT.templates.predictions)[i]; if (!t) return;
+  const t = VT.templates.polls[i]; if (!t) return;
   if (kind === "poll") { $("vt-pq").value = t.title; vtSetOpts("vt-popts", t.choices.length >= 2 ? t.choices : [...t.choices, ""], 5); vtSelect("vt-pdur", t.duration || 120); }
-  else { $("vt-rq").value = t.title; vtSetOpts("vt-ropts", t.outcomes.length >= 2 ? t.outcomes : [...t.outcomes, ""], 10); vtSelect("vt-rwin", t.window || 120); }
   vtCount();
 }
 async function vtSaveTpl(kind) {
-  const poll = kind === "poll", title = $(poll ? "vt-pq" : "vt-rq").value.trim(), opts = vtVals(poll ? "vt-popts" : "vt-ropts");
+  const title = $("vt-pq").value.trim(), opts = vtVals("vt-popts");
   if (!title || opts.length < 2) return toast("Заполните вопрос и минимум 2 варианта", true);
-  const list = [...(poll ? VT.templates.polls : VT.templates.predictions)].filter(t => t.title !== title);
-  list.unshift(poll ? {title, choices: opts, duration: +$("vt-pdur").value} : {title, outcomes: opts, window: +$("vt-rwin").value});
+  const list = [...VT.templates.polls].filter(t => t.title !== title);
+  list.unshift({title, choices: opts, duration: +$("vt-pdur").value});
   await api("/votes/templates", {kind, list}); toast("Шаблон сохранён"); vtLoad();
 }
 async function vtDelTpl(kind, i, ev) {
   ev.stopPropagation();
-  const list = [...(kind === "poll" ? VT.templates.polls : VT.templates.predictions)]; list.splice(i, 1);
+  const list = [...VT.templates.polls]; list.splice(i, 1);
   await api("/votes/templates", {kind, list}); vtLoad();
 }
 async function vtDo(path, body, btn) {
   if (VT_BUSY) return; VT_BUSY = true; if (btn) btn.disabled = true;
-  try { const r = await api(path, body || {}); if (r && r.message) toast(r.message); VT_PICK = ""; await vtLoad(); }
+  try { const r = await api(path, body || {}); if (r && r.message) toast(r.message); await vtLoad(); }
   catch (e) {} finally { VT_BUSY = false; if (btn) btn.disabled = false; }
 }
 function vtStartPoll() {
   vtDo("/votes/poll/start", {title: $("vt-pq").value, choices: vtVals("vt-popts"), duration: +$("vt-pdur").value,
     points: $("vt-ppts").checked, points_per_vote: +$("vt-pptsn").value}, $("vt-pstart"));
-}
-function vtStartPred() { vtDo("/votes/prediction/start", {title: $("vt-rq").value, outcomes: vtVals("vt-ropts"), window: +$("vt-rwin").value}, $("vt-rstart")); }
-async function vtResolve(btn) {
-  if (!VT_PICK) return toast("Нажмите на исход-победитель в списке выше", true);
-  const o = VT.prediction.outcomes.find(x => x.id === VT_PICK);
-  if (!await confirmDlg({title: `Победил исход «${o ? o.title : "?"}»?`, text: "Баллы будут выплачены тем, кто на него поставил. Отменить нельзя.", okLabel: "Выплатить баллы"})) return;
-  vtDo("/votes/prediction/resolve", {outcome_id: VT_PICK}, btn);
 }
 function vtLeft(t) {
   const s = Math.max(0, Math.round(t - Date.now() / 1000));
@@ -488,14 +479,13 @@ function vtRender() {
   const v = VT; if (!v) return;
   const warn = [];
   if (!v.ready) warn.push(`Сначала войдите в Twitch — <a href="#" onclick="go('settings');return false">Настройки → Подключения</a>.`);
-  else if (!v.scopes.polls || !v.scopes.predictions)
-    warn.push(`Нужны новые права Twitch для опросов и прогнозов. <button class="sm" onclick="twLogin('streamer')">Войти в Twitch заново</button>`);
-  [v.poll_error, v.prediction_error].filter(Boolean).forEach(e => warn.push(esc(e)));
+  else if (!v.scopes.polls)
+    warn.push(`Нужны новые права Twitch для опросов. <button class="sm" onclick="twLogin('streamer')">Войти в Twitch заново</button>`);
+  [v.poll_error].filter(Boolean).forEach(e => warn.push(esc(e)));
   $("vt-warn").innerHTML = warn.map(w => `<div class="notice warn">${ICON.alert}<div>${w}</div></div>`).join("");
   const tpl = (kind, list) => list.map((t, i) => `<button class="vt-tpl" onclick="vtUseTpl('${kind}',${i})" title="${esc((t.choices || t.outcomes || []).join(" / "))}">${esc(t.title)}
     <span class="tpl-x" role="button" tabindex="0" aria-label="Удалить шаблон" onclick="vtDelTpl('${kind}',${i},event)" onkeydown="if(event.key==='Enter'){vtDelTpl('${kind}',${i},event)}" title="Удалить шаблон">${ICON.x}</span></button>`).join("") || `<span class="muted small">нет — заполните форму и нажмите «Сохранить как шаблон»</span>`;
   $("vt-poll-tpls").innerHTML = tpl("poll", v.templates.polls);
-  $("vt-pred-tpls").innerHTML = tpl("prediction", v.templates.predictions);
 
   // опрос
   const p = v.poll && !VT_HIDE.has(v.poll.id) ? v.poll : null;
@@ -512,24 +502,6 @@ function vtRender() {
         : `<button class="sm" onclick="VT_HIDE.add('${p.id}');vtRender()">Скрыть результат</button>`}</div></div>`;
   }
 
-  // прогноз
-  const r = v.prediction && !VT_HIDE.has(v.prediction.id) ? v.prediction : null, live = r && (r.active || r.locked);
-  $("vt-pred-form").classList.toggle("hidden", !!live);
-  if (!r) { $("vt-pred-live").innerHTML = ""; return; }
-  if (VT_PICK && !r.outcomes.some(o => o.id === VT_PICK)) VT_PICK = "";
-  const st = r.active ? `<span class="vt-st on">ставки · ${vtLeft(r.locks)}</span>` : r.locked ? `<span class="vt-st lock">ставки закрыты</span>`
-    : `<span class="vt-st">${r.status === "CANCELED" ? "отменён" : "завершён"}</span>`;
-  $("vt-pred-live").innerHTML = `<div class="vt-live"><h4>${esc(r.title)} ${st}</h4>
-    <div class="muted small">${r.total_users} участн. · ${vtNum(r.total_points)} баллов в банке${live ? " · нажмите на исход, чтобы выбрать победителя" : ""}</div>
-    ${r.outcomes.map(o => `<div class="vt-row ${live ? "pick" : ""} ${o.id === VT_PICK ? "sel" : ""} ${r.winner === o.id ? "win" : ""}" ${live ? `onclick="VT_PICK='${o.id}';vtRender()"` : ""}>
-      <div class="t"><span>${r.winner === o.id ? ICON.trophy : ""}<span data-noi18n>${esc(o.title)}</span></span><b class="num">${o.pct}% · ${vtNum(o.points)} <span class="coin" title="${tr("баллов")}">${ICON.coin}</span> · ${o.users} чел.${o.ratio ? ` · 1:${o.ratio}` : ""}</b></div>
-      <div class="vt-bar"><i style="width:${o.pct}%;background:${o.color === "pink" ? "#f472b6" : o.color === "blue" ? "#60a5fa" : "var(--accent)"}"></i></div>
-      ${o.top.length ? `<div class="muted small u-mt-3px">топ: ${o.top.map(t => `${esc(t.name)} ${vtNum(t.points)}`).join(", ")}</div>` : ""}</div>`).join("")}
-    <div class="vt-acts">${live ? `
-      ${r.active ? `<button onclick="vtDo('/votes/prediction/lock',{},this)">${ICON.lock}<span>Закрыть ставки</span></button>` : ""}
-      <button class="primary" onclick="vtResolve(this)">${ICON.trophy}<span>Выбрать победителя</span></button>
-      <button class="danger" onclick="confirmDlg({title:'Отменить прогноз?',text:'Все поставленные баллы вернутся зрителям.',okLabel:'Отменить прогноз',cancelLabel:'Не отменять',danger:1}).then(ok=>ok&&vtDo('/votes/prediction/cancel',{},this))">Отменить и вернуть баллы</button>`
-      : `<button class="sm" onclick="VT_HIDE.add('${r.id}');vtRender()">Скрыть результат</button>`}</div></div>`;
 }
 
 // ================= МОДЕРАЦИЯ =================

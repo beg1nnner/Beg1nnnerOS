@@ -120,9 +120,8 @@
   <div class="card" id="vlive-pred"></div>
   <div class="card" id="vstart">
     <div class="muted small">Быстрый запуск — опрос:</div><div class="vtpl" id="vtp"></div>
-    <div class="muted small">прогноз:</div><div class="vtpl" id="vtr"></div>
     <details style="margin-top:6px"><summary class="small">Свой вопрос</summary>
-      <div class="row" style="margin-top:6px"><select id="vkind"><option value="poll">Опрос</option><option value="pred">Прогноз</option></select>
+      <div class="row" style="margin-top:6px"><select id="vkind"><option value="poll">Опрос</option></select>
         <select id="vdur"><option value="60">1 мин</option><option value="120" selected>2 мин</option><option value="300">5 мин</option><option value="600">10 мин</option></select></div>
       <input id="vq" placeholder="Вопрос" style="width:100%;margin-top:6px" maxlength="60">
       <input id="vo" placeholder="Варианты через / : Да / Нет" style="width:100%;margin-top:6px">
@@ -336,15 +335,13 @@ async function votes() {
   try { const j = await (await fetch("/api/votes", {cache: "no-store"})).json(); if (!j.ok) return; V = j.data; } catch (e) { return; }
   const w = [];
   if (!V.ready) w.push("Войдите в Twitch в программе");
-  else if (!V.scopes.polls || !V.scopes.predictions) w.push("Нужны новые права: в программе нажмите «Войти в Twitch заново»");
-  [V.poll_error, V.prediction_error].filter(Boolean).forEach(e => w.push(esc(e)));
+  else if (!V.scopes.polls) w.push("Нужны новые права: в программе нажмите «Войти в Twitch заново»");
+  [V.poll_error].filter(Boolean).forEach(e => w.push(esc(e)));
   $("vwarn").innerHTML = w.map(x => `<div class="notice warn">${DI.alert}<div>${x}</div></div>`).join("");
   $("vtp").innerHTML = V.templates.polls.map((t, i) => `<button data-k="poll" data-i="${i}" title="${esc(t.choices.join(" / "))}">${esc(t.title)}</button>`).join("") || '<span class="muted small">нет шаблонов</span>';
-  $("vtr").innerHTML = V.templates.predictions.map((t, i) => `<button data-k="pred" data-i="${i}" title="${esc(t.outcomes.join(" / "))}">${esc(t.title)}</button>`).join("") || '<span class="muted small">нет шаблонов</span>';
   document.querySelectorAll(".vtpl button[data-k]").forEach(b => b.onclick = () => {
-    const t = (b.dataset.k === "poll" ? V.templates.polls : V.templates.predictions)[+b.dataset.i];
+    const t = V.templates.polls[+b.dataset.i];
     if (b.dataset.k === "poll") vdo("poll/start", {title: t.title, choices: t.choices, duration: t.duration}, {text: `Запустить опрос «${t.title}»?`, ok: "Запустить"});
-    else vdo("prediction/start", {title: t.title, outcomes: t.outcomes, window: t.window}, {text: `Запустить прогноз «${t.title}»?`, ok: "Запустить"});
   });
   const p = V.poll;
   if (!p) $("vlive-poll").classList.add("hidden");
@@ -356,29 +353,11 @@ async function votes() {
       ${p.active ? `<button class="danger sm" id="vpend">${DI.stop}<span>Завершить</span></button>` : ""}`;
     if ($("vpend")) $("vpend").onclick = () => vdo("poll/end", {}, {text: "Завершить опрос досрочно?", ok: "Завершить", danger: true});
   }
-  const r = V.prediction, live = r && (r.active || r.locked);
-  if (!r) $("vlive-pred").classList.add("hidden");
-  else {
-    $("vlive-pred").classList.remove("hidden");
-    $("vlive-pred").innerHTML = `<div class="muted small ic-tx">${DI.pred}Прогноз · ${r.active ? "ставки " + vleft(r.locks) : r.locked ? "ставки закрыты" : r.status === "CANCELED" ? "отменён" : "завершён"} · ${vnum(r.total_points)} баллов</div><b>${esc(r.title)}</b>
-      ${r.outcomes.map(o => `<div class="vr ${live ? "pick" : ""} ${o.id === VPICK ? "sel" : ""} ${r.winner === o.id ? "win" : ""}" data-o="${o.id}"><div class="tt"><span>${r.winner === o.id ? DI.trophy + " " : ""}${esc(o.title)}</span><span>${o.pct}% · ${o.users} чел.</span></div><div class="bb"><i style="width:${o.pct}%"></i></div></div>`).join("")}
-      ${live ? `<div class="row" style="margin-top:6px;flex-wrap:wrap">${r.active ? `<button class="sm" id="vlock">${DI.lock}<span>Закрыть ставки</span></button>` : ""}
-        <button class="sm primary" id="vwin">${DI.trophy}<span>Победитель</span></button><button class="sm danger" id="vcancel">Отмена</button></div>
-        <div class="muted small" style="margin-top:4px">Нажмите на исход, затем «Победитель»</div>` : ""}`;
-    $("vlive-pred").querySelectorAll(".vr.pick").forEach(el => el.onclick = () => { VPICK = el.dataset.o; votes(); });
-    if ($("vlock")) $("vlock").onclick = () => vdo("prediction/lock");
-    if ($("vcancel")) $("vcancel").onclick = () => vdo("prediction/cancel", {}, {text: "Отменить прогноз и вернуть баллы?", ok: "Отменить прогноз", danger: true});
-    if ($("vwin")) $("vwin").onclick = () => {
-      const o = r.outcomes.find(x => x.id === VPICK); if (!o) return dockNote("Сначала нажмите на исход-победитель", true);
-      vdo("prediction/resolve", {outcome_id: o.id}, {text: `Победил «${o.title}»? Баллы будут выплачены.`, ok: "Выплатить"});
-    };
-  }
-  $("vstart").classList.toggle("hidden", !!((p && p.active) && live));
+  $("vstart").classList.toggle("hidden", !!(p && p.active));
 }
 $("vgo").onclick = () => {
   const opts = $("vo").value.split("/").map(x => x.trim()).filter(Boolean), title = $("vq").value.trim(), d = +$("vdur").value;
   if ($("vkind").value === "poll") vdo("poll/start", {title, choices: opts, duration: d});
-  else vdo("prediction/start", {title, outcomes: opts, window: d});
 };
 $("hcopy").innerHTML = DI.copy; $("stop").innerHTML = DI.stop + "<span>" + tr2("Остановить все МедиаАлерты") + "</span>";
 tick(); wsState(); alerts(); setInterval(() => { if (!WS_OK) tick(); }, 1500); setInterval(alerts, 30000); setInterval(hist, 10000); setInterval(votes, 2000);

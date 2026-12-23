@@ -21,6 +21,8 @@
   /* ссылки автора: тихий ряд из трёх иконок с подсказками */
   .nav-links { position:relative; display:flex; gap:var(--sp-1); margin-top:var(--sp-3); padding-top:var(--sp-3); border-top:1px solid var(--hair); }
   .nav-link { flex:1; height:36px; display:flex; align-items:center; justify-content:center; border-radius:var(--r-md); color:var(--dim); text-decoration:none; transition:color var(--t-fast) var(--ease), background-color var(--t-fast) var(--ease); }
+  .nav-site { flex:1.6; gap:5px; font-size:12px; font-weight:600; }
+  body.nav-mini .nav-site span { display:none; }
   .nav-link:hover, .nav-link:focus-visible { color:var(--fg); background:var(--hover); }
   /* подсказка — над всем рядом, чтобы не вылезать за край меню */
   .nav-link[data-tip]::after { content:attr(data-tip); position:absolute; left:0; right:0; bottom:calc(100% + 6px); z-index:20; text-align:center; padding:var(--sp-2) var(--sp-3); border-radius:var(--r-sm); background:var(--panel2); border:1px solid var(--line); color:var(--fg); font-size:var(--fs-sm); line-height:1.4; box-shadow:var(--pop-shadow); opacity:0; transform:translateY(4px); pointer-events:none; transition:opacity var(--t-fast) var(--ease), transform var(--t-fast) var(--ease); }
@@ -273,10 +275,10 @@
   .twitch-btn { display:flex; align-items:center; justify-content:center; padding:var(--sp-3) var(--sp-4); border-radius:var(--r-md); background:var(--brand-twitch); color:var(--white) !important; font-weight:600; text-decoration:none; }
   #p-chat.mod-mode > .tabs { display:none; }
   /* опросы */
-  .vt-main { grid-template-columns:minmax(0, 1fr) minmax(0, 1fr) minmax(300px, .9fr) !important; gap:var(--sp-5); }
+  .vt-main { grid-template-columns:minmax(0, 1fr) minmax(300px, .9fr) !important; gap:var(--sp-5); }
   .vt-main > .card, .vt-side > .card { margin:0; }
   .vt-side { display:flex; flex-direction:column; gap:var(--sp-5); min-width:0; }
-  @media (max-width:1250px) { .vt-main { grid-template-columns:1fr 1fr !important; } .vt-side { grid-column:1 / -1; display:grid; grid-template-columns:1fr 1fr; } }
+  @media (max-width:860px) { .vt-main { grid-template-columns:1fr 1fr !important; } .vt-side { grid-column:1 / -1; display:grid; grid-template-columns:1fr 1fr; } }
   @media (max-width:860px) { .vt-main { grid-template-columns:1fr !important; } .vt-side { grid-template-columns:1fr; } }
   .vt-side .switch { margin-bottom:var(--sp-3); }
   .vt-prev { border-radius:var(--r-md); overflow:hidden; border:1px solid var(--hair); aspect-ratio:6/5; margin-bottom:var(--sp-3); background:repeating-conic-gradient(var(--checker-a) 0 25%, var(--checker-b) 0 50%) 0 0/24px 24px; }

@@ -17,21 +17,19 @@ namespace Beg1nnnerOS.Features;
 public sealed class Votes
 {
     public const string PollScope = "channel:manage:polls";
-    public const string PredScope = "channel:manage:predictions";
 
     private readonly Hub _hub;
-    private JsonObject _poll, _pred;            // последние данные от Twitch (сырые)
-    private string _pollError = "", _predError = "";
+    private JsonObject _poll;            // последние данные от Twitch (сырые)
+    private string _pollError = "";
     private double _fetchedAt, _viewedAt;
-    private string _lastPollId = "", _lastPredId = "";
-    private string _pollStatus = "", _predStatus = "";
+    private string _lastPollId = "";
+    private string _pollStatus = "";
 
     public Votes(Hub hub) => _hub = hub;
     private JsonObject Cfg => _hub.S.Obj("votes") ?? new JsonObject();
     private TwitchClient Tw => _hub.Twitch;
 
     public bool HasPollScope => Tw.Streamer.Scopes.Contains(PollScope);
-    public bool HasPredScope => Tw.Streamer.Scopes.Contains(PredScope);
 
     // ---------- фоновое обновление ----------
     /// <summary>Пока идёт опрос/прогноз или открыта панель/оверлей — опрашиваем Twitch раз в 3 с, иначе раз в минуту.</summary>
@@ -41,7 +39,7 @@ public sealed class Votes
         while (true)
         {
             var now = ActionLog.Now;
-            var busy = IsActive(_poll) || IsActive(_pred) || now - _viewedAt < 30;
+            var busy = IsActive(_poll) || now - _viewedAt < 30;
             if (Tw.Streamer.Ready && (busy || now - _fetchedAt > 60))
             {
                 try { await Refresh(); } catch (Exception e) { _hub.Log.Add("error", "Опросы/прогнозы: " + e.Message); }
@@ -67,17 +65,6 @@ public sealed class Votes
             }
             catch (TwitchException e) { _pollError = Explain(e, "Опросы"); }
         }
-        if (HasPredScope)
-        {
-            try
-            {
-                var p = TwitchClient.First(await Tw.Api(HttpMethod.Get, "/predictions",
-                    new() { ["broadcaster_id"] = Tw.BroadcasterId, ["first"] = "1" })) as JsonObject;
-                _predError = "";
-                OnPred(p);
-            }
-            catch (TwitchException e) { _predError = Explain(e, "Прогнозы"); }
-        }
     }
 
     private void OnPoll(JsonObject p)
@@ -88,19 +75,6 @@ public sealed class Votes
         if (id != "" && id == _lastPollId && _pollStatus == "ACTIVE" && status is "COMPLETED" or "TERMINATED")
             ChatResult(PollResultText(p), "poll");
         _poll = p; _lastPollId = id; _pollStatus = status;
-    }
-
-    private void OnPred(JsonObject p)
-    {
-        var id = p?.Str("id") ?? "";
-        var status = p?.Str("status") ?? "";
-        if (id != "" && id == _lastPredId && _predStatus is "ACTIVE" or "LOCKED" && status != _predStatus)
-        {
-            if (status == "RESOLVED") ChatResult(PredResultText(p), "prediction");
-            else if (status == "CANCELED") ChatResult($"🔮 Прогноз «{p.Str("title")}» отменён — баллы возвращены", "prediction");
-            else if (status == "LOCKED" && Cfg.Bool("chat_lock", true)) ChatResult($"🔒 Ставки на «{p.Str("title")}» закрыты! Ждём результата", "prediction");
-        }
-        _pred = p; _lastPredId = id; _predStatus = status;
     }
 
     private void ChatResult(string text, string kind)
@@ -124,20 +98,6 @@ public sealed class Votes
         return $"📊 Опрос «{p.Str("title")}» завершён: {head} ({total} {Plural(total, "голос", "голоса", "голосов")}). " + string.Join(" · ", parts);
     }
 
-    public string PredResultText(JsonObject p)
-    {
-        var win = p.Str("winning_outcome_id");
-        var outs = Outcomes(p);
-        var w = outs.FirstOrDefault(o => o.Id == win);
-        if (w == null) return $"🔮 Прогноз «{p.Str("title")}» завершён";
-        var total = outs.Sum(o => o.Points);
-        var top = (p.At("outcomes") as JsonArray)?.FirstOrDefault(o => o.Str("id") == win)?["top_predictors"] as JsonArray;
-        var best = top?.OrderByDescending(t => t.Num("channel_points_won")).FirstOrDefault();
-        var tail = best != null && best.Num("channel_points_won") > 0
-            ? $" Больше всех выиграл(а) {best.Str("user_name")}: +{Fmt(best.Num("channel_points_won"))} баллов!" : "";
-        return $"🔮 Прогноз «{p.Str("title")}»: победил исход «{w.Title}»! {w.Users} {Plural(w.Users, "зритель", "зрителя", "зрителей")} делят {Fmt(total)} баллов.{tail}";
-    }
-
     // ---------- состояние для панели, док-панели и оверлея ----------
     public object State(bool view = true)
     {
@@ -146,12 +106,10 @@ public sealed class Votes
         return new
         {
             ready = Tw.Streamer.Ready,
-            scopes = new { polls = HasPollScope, predictions = HasPredScope },
+            scopes = new { polls = HasPollScope },
             poll = PollView(_poll),
-            prediction = PredView(_pred),
             poll_error = _pollError,
-            prediction_error = _predError,
-            templates = new { polls = Tpl(c.Arr("poll_templates"), "choices"), predictions = Tpl(c.Arr("pred_templates"), "outcomes") },
+            templates = new { polls = Tpl(c.Arr("poll_templates"), "choices") },
             overlay = new { hide_sec = c.Int("overlay_hide_sec", 20), show_points = c.Bool("overlay_points", true) },
             now = ActionLog.Now,
         };
@@ -171,13 +129,9 @@ public sealed class Votes
     }
 
     private record Choice(string Id, string Title, int Votes, int Points);
-    private record Outcome(string Id, string Title, int Users, double Points, string Color);
 
     private static List<Choice> Choices(JsonObject p) =>
         (p?["choices"] as JsonArray ?? new JsonArray()).Select(c => new Choice(c.Str("id"), c.Str("title"), c.Int("votes"), c.Int("channel_points_votes"))).ToList();
-    private static List<Outcome> Outcomes(JsonObject p) =>
-        (p?["outcomes"] as JsonArray ?? new JsonArray()).Select(o => new Outcome(o.Str("id"), o.Str("title"), o.Int("users"), o.Num("channel_points"), o.Str("color"))).ToList();
-
     private static double Ts(string iso) =>
         DateTimeOffset.TryParse(iso, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var d) ? d.ToUnixTimeMilliseconds() / 1000.0 : 0;
 
@@ -197,34 +151,6 @@ public sealed class Votes
             duration = p.Int("duration"), total,
             points = p.Bool("channel_points_voting_enabled"), points_per_vote = p.Int("channel_points_per_vote"),
             choices = ch.Select(c => new { id = c.Id, title = c.Title, votes = c.Votes, points_votes = c.Points, pct = Pct(c.Votes, total) }),
-        };
-    }
-
-    private static object PredView(JsonObject p)
-    {
-        if (p == null) return null;
-        var outs = Outcomes(p);
-        var total = outs.Sum(o => o.Points);
-        var users = outs.Sum(o => o.Users);
-        var created = Ts(p.Str("created_at"));
-        var raw = p["outcomes"] as JsonArray ?? new JsonArray();
-        return new
-        {
-            id = p.Str("id"), title = p.Str("title"), status = p.Str("status"),
-            active = p.Str("status") == "ACTIVE", locked = p.Str("status") == "LOCKED",
-            created, locks = created + p.Int("prediction_window"),
-            ended = Ts(p.Str("ended_at")), window = p.Int("prediction_window"),
-            winner = p.Str("winning_outcome_id"), total_points = total, total_users = users,
-            outcomes = outs.Select((o, i) => new
-            {
-                id = o.Id, title = o.Title, users = o.Users, points = o.Points, color = o.Color.ToLowerInvariant(),
-                pct = Pct(o.Points, total),
-                // коэффициент выплаты: весь банк / ставки на этот исход
-                ratio = o.Points > 0 ? Math.Round(total / o.Points, 2) : 0,
-                top = (raw.Count > i ? raw[i]?["top_predictors"] as JsonArray : null)?
-                    .OrderByDescending(t => t.Num("channel_points_used")).Take(3)
-                    .Select(t => new { name = t.Str("user_name"), points = t.Num("channel_points_used") }) ?? Enumerable.Empty<object>(),
-            }),
         };
     }
 
@@ -273,52 +199,6 @@ public sealed class Votes
         if (archive) { _poll = null; return "Опрос скрыт"; }
         OnPoll(TwitchClient.First(p) as JsonObject);
         return "Опрос завершён";
-    }
-
-    public async Task<string> StartPrediction(JsonNode b)
-    {
-        NeedScope(PredScope, "прогнозы");
-        var title = b.Str("title").Trim();
-        if (title == "") throw new UserError("Напишите вопрос прогноза");
-        if (title.Length > 45) throw new UserError($"Вопрос прогноза длиннее 45 символов ({title.Length}) — сократите");
-        var outs = Clean(b.StrList("outcomes"));
-        if (outs.Count < 2) throw new UserError("Нужно минимум 2 исхода");
-        if (outs.Count > 10) throw new UserError("В прогнозе Twitch не больше 10 исходов");
-        var longO = outs.FirstOrDefault(c => c.Length > 25);
-        if (longO != null) throw new UserError($"Исход «{longO}» длиннее 25 символов — сократите");
-        var win = Math.Clamp(b.Int("window", 120), 30, 1800);
-        var p = await Call(() => Tw.Api(HttpMethod.Post, "/predictions", null, new
-        {
-            broadcaster_id = Tw.BroadcasterId, title,
-            outcomes = outs.Select(o => new { title = o }).ToArray(), prediction_window = win,
-        }), "Прогноз");
-        OnPred(TwitchClient.First(p) as JsonObject);
-        _viewedAt = ActionLog.Now;
-        _hub.Log.Add("system", $"Запущен прогноз «{title}», ставки {FmtDur(win)}: {string.Join(" / ", outs)}");
-        if (Cfg.Bool("chat_start"))
-            _hub.Loop.Start(async () => { try { await Tw.SendChat($"🔮 Прогноз: {title} — делайте ставки баллами! Исходы: {string.Join(" / ", outs)}"); } catch { } });
-        return "Прогноз запущен";
-    }
-
-    /// <summary>action: lock | resolve | cancel</summary>
-    public async Task<string> UpdatePrediction(string action, string outcomeId)
-    {
-        NeedScope(PredScope, "прогнозы");
-        var id = _pred?.Str("id") ?? "";
-        if (id == "" || !IsActive(_pred)) throw new UserError("Нет активного прогноза");
-        object body = action switch
-        {
-            "lock" => new { broadcaster_id = Tw.BroadcasterId, id, status = "LOCKED" },
-            "cancel" => new { broadcaster_id = Tw.BroadcasterId, id, status = "CANCELED" },
-            "resolve" => Outcomes(_pred).Any(o => o.Id == outcomeId)
-                ? new { broadcaster_id = Tw.BroadcasterId, id, status = "RESOLVED", winning_outcome_id = outcomeId }
-                : throw new UserError("Выберите исход-победитель"),
-            _ => throw new UserError("Неизвестное действие"),
-        };
-        if (action == "lock" && _pred.Str("status") == "LOCKED") throw new UserError("Ставки уже закрыты");
-        var p = await Call(() => Tw.Api(HttpMethod.Patch, "/predictions", null, body), "Прогноз");
-        OnPred(TwitchClient.First(p) as JsonObject);
-        return action switch { "lock" => "Ставки закрыты", "cancel" => "Прогноз отменён, баллы возвращены", _ => "Победитель выбран, баллы выплачены" };
     }
 
     // ---------- шаблоны ----------

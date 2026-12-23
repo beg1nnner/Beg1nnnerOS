@@ -16,7 +16,7 @@ public sealed class Telemetry
     private readonly string file=Path.Combine(Config.Profile,"analytics-consent.json");
     private sealed record Consent(string Origin,Guid Id,bool Enabled,string Channel,PlayCounts Plays=null,string ListedId="",CommunityCounts Community=null);
     private static int Today=>(int)(DateTimeOffset.UtcNow.ToUnixTimeSeconds()/86400);
-    private const string DefaultOrigin="https://5.182.38.66";
+    private const string DefaultOrigin="https://stats.beg1nnner.ru";
     private Consent state;
     private readonly HttpClient client=new(new HttpClientHandler { AllowAutoRedirect=false,UseCookies=false })
         {Timeout=TimeSpan.FromSeconds(8)};

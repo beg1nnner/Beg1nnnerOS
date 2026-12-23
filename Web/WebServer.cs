@@ -458,10 +458,7 @@ public sealed partial class WebServer
         app.MapPost("/api/votes/refresh", H(async (c, b) => { await _hub.Votes.Refresh(); return Ok(_hub.Votes.State()); }));
         app.MapPost("/api/votes/poll/start", H(async (c, b) => Ok(new { message = await _hub.Votes.StartPoll(b) })));
         app.MapPost("/api/votes/poll/end", H(async (c, b) => Ok(new { message = await _hub.Votes.EndPoll(b.Bool("archive")) })));
-        app.MapPost("/api/votes/prediction/start", H(async (c, b) => Ok(new { message = await _hub.Votes.StartPrediction(b) })));
-        app.MapPost("/api/votes/prediction/{action}", H(async (c, b) =>
-            Ok(new { message = await _hub.Votes.UpdatePrediction(Route(c, "action"), b.Str("outcome_id")) })));
-        app.MapPost("/api/votes/templates", H((c, b) => { _hub.Votes.SaveTemplates(b.Str("kind") == "poll" ? "poll" : "prediction", b["list"]); return Ok(); }));
+        app.MapPost("/api/votes/templates", H((c, b) => { _hub.Votes.SaveTemplates("poll", b["list"]); return Ok(); }));
 
         // история сыгранных треков
         app.MapGet("/api/music/history", H((c, b) =>

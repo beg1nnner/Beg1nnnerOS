@@ -22,7 +22,7 @@
   <button data-p="alerts"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9z"/></svg><span>МедиаАлерты</span><i class="nav-badge" id="nb-alerts"></i></button>
   <div class="nav-group">Интерактив</div>
   <button data-p="events"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.7 21a2 2 0 0 1-3.4 0"/></svg><span>События</span><i class="nav-badge" id="nb-events"></i></button>
-  <button data-p="votes"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg><span>Опросы и прогнозы</span><i class="nav-badge" id="nb-votes"></i></button>
+  <button data-p="votes"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg><span>Опросы</span><i class="nav-badge" id="nb-votes"></i></button>
   <button data-p="captions"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/></svg><span>Субтитры</span><i class="nav-badge" id="nb-captions"></i></button>
   <button data-p="chat" data-sub="mod"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg><span>Модерация</span><i class="nav-badge" id="nb-chatmod"></i></button>
   <div class="nav-group">Система</div>
@@ -30,7 +30,8 @@
   <button data-p="pro" id="nav-pro"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><circle cx="5" cy="12" r="1.2"/><circle cx="12" cy="12" r="1.2"/><circle cx="19" cy="12" r="1.2"/></svg><span>Дополнительно</span><i class="nav-badge" id="nb-pro"></i></button>
   <div class="nav-fill"></div>
   <button class="upd-nav hidden" id="nav-upd" onclick="updNavClick()"></button>
-  <div class="nav-links" role="group" aria-label="Автор программы">
+  <div class="nav-links" role="group" aria-label="Сайт и контакты">
+    <a class="nav-link nav-site" href="https://stats.beg1nnner.ru/" target="_blank" rel="noopener noreferrer" data-tip="Открыть сайт Beg1nnnerOS" aria-label="Сайт Beg1nnnerOS (откроется в браузере)"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></svg><span>Сайт</span></a>
     <a class="nav-link" href="https://www.twitch.tv/beg1nnner" target="_blank" rel="noopener" data-tip="Канал автора на Twitch" aria-label="Канал автора на Twitch"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3h16v11l-4 4h-4l-3 3H7v-3H4z"/><path d="M11 7v4M15 7v4"/></svg></a>
     <a class="nav-link" href="https://t.me/Beg1nnner" target="_blank" rel="noopener" data-tip="Связь, предложения и ошибки (Telegram)" aria-label="Связь, предложения и ошибки в Telegram"><svg class="ic" aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21 4L3 11l6 2 2 6 3-4 5 4z"/><path d="M9 13l9-6"/></svg></a>
   </div>
@@ -121,7 +122,7 @@
           <button onclick="openPrecheck()"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 11l3 3 8-8"/><path d="M20 12v7a2 2 0 01-2 2H6a2 2 0 01-2-2V5a2 2 0 012-2h9"/></svg><span>Проверка перед эфиром</span></button>
           <button id="btn-pause-ev" onclick="api('/events/pause',{}).then(poll)"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M8 5v14M16 5v14"/></svg><span>Пауза уведомлений</span><kbd data-hk="pause_events"></kbd></button>
           <button onclick="api('/captions/toggle',{},undefined,{quiet:true}).then(r=>toast(r && r.enabled ? 'Субтитры включены' : 'Субтитры выключены')).catch(()=>{})"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="M10 10.5a2 2 0 1 0 0 3M17 10.5a2 2 0 1 0 0 3"/></svg><span>Субтитры в OBS</span><kbd data-hk="captions_toggle"></kbd></button>
-          <button onclick="go('votes')"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg><span>Опрос или прогноз</span></button>
+          <button onclick="go('votes')"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M18 20V10M12 20V4M6 20v-6"/></svg><span>Опрос</span></button>
           <button class="danger" onclick="api('/alerts/stop',{}).then(()=>toast('МедиаАлерты остановлены'))"><svg class="ic" aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="6" y="6" width="12" height="12" rx="1.5"/></svg><span>Остановить МедиаАлерты</span><kbd data-hk="stop_alerts"></kbd></button>
           <div class="muted small" id="alerts-q"></div>
         </div>
@@ -958,7 +959,7 @@
 
 <!-- ================= ОПРОСЫ И ПРОГНОЗЫ ================= -->
 <section id="p-votes" class="hidden">
-  <h2 class="u-m-0">Опросы и прогнозы Twitch</h2>
+  <h2 class="u-m-0">Опросы Twitch</h2>
   <div class="muted small u-m-1-0-3">Запускайте прямо отсюда или из док-панели OBS: зрители голосуют в обычном окне Twitch, а здесь и в оверлее видны живые результаты. Работает на каналах компаньонов (affiliate) и партнёров.</div>
   <div id="vt-warn"></div>
   <div class="vt-grid vt-main">
@@ -984,43 +985,21 @@
         </div>
       </div>
     </div>
-    <div class="card">
-      <div class="micro">Прогноз</div><h3 class="u-m-2-0-4">Ставки баллами канала</h3>
-      <div id="vt-pred-live"></div>
-      <div id="vt-pred-form">
-        <div class="small muted">Шаблоны:</div>
-        <div class="vt-tpls" id="vt-pred-tpls"></div>
-        <label class="f"><span>Вопрос <span class="muted" id="vt-rq-n"></span></span><input id="vt-rq" maxlength="45" placeholder="Выиграю этот раунд?" oninput="vtCount()"></label>
-        <div class="small muted u-m-2-0-1">Исходы (2–10, до 25 символов)</div>
-        <div class="vt-opts" id="vt-ropts"></div>
-        <div class="row u-mt-3">
-          <label class="f"><span>Приём ставок</span><select id="vt-rwin">
-            <option value="30">30 сек</option><option value="60">1 мин</option><option value="120" selected>2 мин</option><option value="180">3 мин</option>
-            <option value="300">5 мин</option><option value="600">10 мин</option><option value="900">15 мин</option><option value="1800">30 мин</option></select></label>
-        </div>
-        <div class="vt-acts">
-          <button class="primary" id="vt-rstart" onclick="vtStartPred()">Запустить прогноз</button>
-          <button class="sm" onclick="vtSaveTpl('prediction')">Сохранить как шаблон</button>
-        </div>
-      </div>
-    </div>
     <div class="vt-side">
     <div class="card">
       <h3 class="card-t u-mb-3">Сообщения в чат</h3>
-      <label class="switch"><input type="checkbox" data-s="votes.chat_start"> Бот сообщает о начале опроса или прогноза</label>
-      <label class="switch"><input type="checkbox" data-s="votes.chat_results"> Бот пишет итоги (проценты, победитель, кто больше всех выиграл)</label><br>
-      <label class="switch"><input type="checkbox" data-s="votes.chat_lock"> Сообщать, что ставки закрыты</label>
+      <label class="switch"><input type="checkbox" data-s="votes.chat_start"> Бот сообщает о начале опроса</label>
+      <label class="switch"><input type="checkbox" data-s="votes.chat_results"> Бот пишет итоги (проценты, победитель)</label><br>
       <div class="muted small u-mt-2">Если в «Событиях» включено уведомление «Опрос», итог опроса пишет оно — дубля не будет.</div>
     </div>
     <div class="card">
       <h3 class="card-t u-mb-3">Источник для OBS</h3>
       <div class="vt-prev"><iframe title="Предпросмотр опроса" src="/votes?preview=1" loading="lazy"></iframe></div>
-      <div class="muted small">Полоски голосов и ставок прямо на стриме. Появляется сам, когда идёт опрос или прогноз.</div>
+      <div class="muted small">Полоски голосов прямо на стриме. Появляется сам, когда идёт опрос или прогноз.</div>
       <div class="row u-mt-2"><code id="vt-url" data-secret></code><button class="sm" onclick="copy(base()+'/votes')">Скопировать адрес</button></div>
       <div class="muted small">«Источники» → «+» → «Браузер», ширина 600, высота 500. Фон прозрачный.</div>
       <div class="row u-mt-2">
         <label class="f u-w-160px"><span>Скрывать после итога, сек</span><input type="number" min="0" max="600" data-s="votes.overlay_hide_sec"></label>
-        <label class="switch u-mt-5"><input type="checkbox" data-s="votes.overlay_points"> Показывать баллы в прогнозе</label>
       </div>
     </div>
   </div>
