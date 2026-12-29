@@ -18,7 +18,7 @@ public class EnhancedTests
         Assert.Equal(1,(p with {orders=10}).tier);
         Assert.Equal(2,(p with {orders=10,streams=25}).tier);
         Assert.Equal(3,(p with {orders=10,streams=25,messages=100}).tier);
-        Assert.Equal("Легендарная",(p with {orders=10,streams=25,messages=100,streak=3}).rarity);
+        Assert.Equal("Легендарная",(p with {orders=10,streams=25,messages=500}).rarity);
     }
 
     [Fact]
@@ -33,7 +33,7 @@ public class EnhancedTests
         Assert.Equal(1,PlaybackPolicy.Window(1,200,120,false));
     }
     [Fact]
-    public void PassportStreakAndRecap()
+    public void PassportPointsAndRecap()
     {
         var db=new Stats(":memory:");
         for(int i=1;i<=3;i++){
@@ -44,13 +44,15 @@ public class EnhancedTests
         }
         db.Played("3","id","Artist - Track","","","Alice","alice",100,false);
         db.Music("3","order","ok","alice","Alice","Artist - Track");
+        db.Music("3","paid","ok","alice","Alice","Song",150);
+        db.Music("3","refund","refunded","alice","Alice","Other",500);
         var p=db.Passport("ALICE");
-        Assert.Equal(3,p.streak);
+        Assert.Equal(150L,p.points);
         Assert.Equal(1L,p.orders);
         Assert.Equal("Artist",p.artist);
-        Assert.Contains("Завсегдатай",p.badges);
+        Assert.Contains("Первый заказ",p.badges);
         db.StreamSample("4",ActionLog.Now,"New","Music",10);
-        Assert.Equal(0,db.Passport("alice").streak);
+        Assert.Equal(3L,db.Passport("alice").streams);
         var png=Recap.Render(db.SummaryData("3"));
         Assert.Equal(new byte[]{137,80,78,71},png.Take(4).ToArray());
     }

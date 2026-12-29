@@ -202,12 +202,13 @@ public sealed partial class WebServer
             var data=_hub.Stats.SummaryData(Route(c,"id")) ?? throw new UserError("Стрим не найден");
             return Results.File(await Task.Run(()=>Recap.Render(data)),"image/png","Stream-Recap.png");
         }));
-        app.MapGet("/api/passport/{login}", H((c,b) =>
-            Ok(_hub.Stats.Passport(Route(c,"login")) ?? throw new UserError("Нет записей для этого логина"))));
+        app.MapGet("/api/passport/{login}", H(async (c,b) =>
+            Ok(await _hub.ViewerPassport(Route(c,"login")) ?? throw new UserError("Нет записей для этого логина"))));
         app.MapPost("/api/doctor", H((c,b) => {
             if (_hub.SafeMode) throw new UserError("Нужен обычный запуск");
             switch(b.Str("action")) {
                 case "twitch": if (!_hub.EventSub.Connected && _hub.Twitch.Streamer.Ready) _hub.EventSub.Restart(); break;
+                case "sources": _hub.Loop.Start(_hub.Health.ProbeSources); break;
                 case "music": _hub.Music.RetryChecks(); break;
                 default: throw new UserError("Неизвестное действие");
             }
@@ -232,6 +233,12 @@ public sealed partial class WebServer
         static bool LocalSupport(HttpContext c) =>
             c.Connection.RemoteIpAddress is { } ip && System.Net.IPAddress.IsLoopback(ip) &&
             c.Request.Host.Host is "localhost" or "127.0.0.1" or "[::1]";
+        app.MapPost("/api/passport-link", H(async (c,b)=>{
+            if (!LocalSupport(c) || !c.Request.HasJsonContentType() ||
+                !string.Equals(c.Request.Headers.Origin.ToString(),c.Request.Scheme+"://"+c.Request.Host,StringComparison.OrdinalIgnoreCase))
+                return Results.StatusCode(403);
+            return Ok(new {status=await _hub.Analytics.StartPassportLink()});
+        }));
         app.MapGet("/api/creator-support", H((c,b)=>LocalSupport(c)?Ok(_hub.Support.State()):Results.StatusCode(403)));
         app.MapPost("/api/creator-support", H(async (c,b)=>{
             if (!c.Request.HasJsonContentType() ||

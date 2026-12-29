@@ -10,7 +10,7 @@ public sealed record EventType(string Key, string Title, string[] Vars, string T
 public static class Config
 {
     public const string AppName = "Beg1nnnerOS";
-    public const string Version = "2.8.0";
+    public const string Version = "2.8.1";
     /// <summary>Адрес «Поблагодарить разработчика» — единственное место; панель получает его в /state.</summary>
     public const string SupportUrl = "https://www.donationalerts.com/r/beginner24";
     public const string RedirectUri = "http://localhost:4343/callback";
@@ -138,7 +138,7 @@ public static class Config
                   {"title": "Сколько смертей будет?", "outcomes": ["0–2", "3–5", "6+"], "window": 120}
                 ]},
       "music": {
-        "rewards_enabled": true,
+        "rewards_enabled": true, "auto_confirm": true, "doctor_share": false,
         "rewards": {
           "order": {"title": "Заказать музыку", "cost": 500, "enabled": true},
           "priority": {"title": "Трек вне очереди", "cost": 1500, "enabled": true},
@@ -183,7 +183,7 @@ public static class Config
       "hotkeys": {"enabled": false, "pause_music": "ctrl+alt+p", "skip": "ctrl+alt+right",
                   "stop_alerts": "ctrl+alt+backspace", "pause_events": "ctrl+alt+n",
                   "like_track": "ctrl+alt+l", "captions_toggle": "ctrl+alt+s", "stream_safe": "ctrl+alt+h", "wheel_spin": ""},
-      "ui": {"performance":"standard","passport_chat":false,"recap_auto":true,"compact":false,"pinned_fields":[],"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
+      "ui": {"performance":"standard","passport_web":true,"passport_chat":false,"recap_auto":true,"compact":false,"pinned_fields":[],"tray": true, "theme": "studio", "close_action": "ask", "wizard_done": false, "language": "ru", "cover_tint": true, "thanks_report": true, "live_layout": {}, "stream_safe": false},
       "pro": {
         "themes": [],
         "cloud": {"enabled": false, "folder": "", "include_secrets": false, "password": "", "auto": true},

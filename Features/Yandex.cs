@@ -17,7 +17,7 @@ public sealed class YandexException : Exception
     public YandexException(string message) : base(message) { }
 }
 
-public sealed record YandexTrack(string Id, string Title, int Duration, string Url, bool Available, string Artists = "", string Cover = "");
+public sealed record YandexTrack(string Id, string Title, int Duration, string Url, bool Available, string Artists = "", string Cover = "", string Variant = "");
 
 /// <summary>Яндекс Музыка: поиск и прямые ссылки на аудио через API api.music.yandex.net.</summary>
 public sealed class YandexMusic
@@ -34,6 +34,12 @@ public sealed class YandexMusic
     public string Token => _hub.S.Str("yandex.token").Trim();
 
     private async Task<JsonNode> Request(HttpMethod method, string path, HttpContent content = null)
+    {
+        try { return await RequestOnce(method,path,content); }
+        catch { _hub.SourceStats.YandexErrors++; throw; }
+    }
+
+    private async Task<JsonNode> RequestOnce(HttpMethod method, string path, HttpContent content)
     {
         if (Token == "") throw new YandexException("не указан токен Яндекс Музыки");
         using var req = new HttpRequestMessage(method, Api + path) { Content = content };
@@ -86,7 +92,7 @@ public sealed class YandexMusic
         if (cover == "") cover = Field(album, "ogImage", "og_image", "image");
 
         return new YandexTrack(id, title, (int)(t.Num("durationMs") / 1000), $"https://music.yandex.ru/track/{id}",
-            t.Bool("available", true), artists, CoverUrl(cover));
+            t.Bool("available", true), artists, CoverUrl(cover), t.Str("version"));
     }
 
     public async Task<YandexTrack> Track(string id)
@@ -184,11 +190,17 @@ public sealed class YandexMusic
 
     public async Task<YandexTrack> Search(string query)
     {
+        var items=await Candidates(query);
+        return SourcePolicy.Match(items,query,"",0) ?? items[0];
+    }
+
+    internal async Task<List<YandexTrack>> Candidates(string query)
+    {
         var res = await Request(HttpMethod.Get, "/search?type=track&page=0&nocorrect=False&text=" + Uri.EscapeDataString(query));
         var items = (res?.At("tracks.results") as JsonArray ?? new JsonArray())
-            .Select(Info).Where(t => t.Available).ToList();
+            .Where(x=>x is JsonObject).Select(Info).Where(t => t.Available && t.Id!="").Take(10).ToList();
         if (items.Count == 0) throw new YandexException("ничего не найдено");
-        return items[0];
+        return items;
     }
 
     public async Task<string> DirectLink(string id)

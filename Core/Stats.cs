@@ -408,9 +408,9 @@ public sealed class Stats
 
     /// <summary>Активность зрителя по локальной истории профиля.</summary>
     public sealed record ViewerCard(string login,object first,object last,long messages,long streams,
-        List<object[]> tracks,long orders,int streak,string[] badges,string artist)
+        List<object[]> tracks,long orders,long points,string[] badges,string artist,long? created=null,long? followed=null)
     {
-        public int tier => (streams>=25?1:0)+(orders>=10?1:0)+(messages>=100?1:0)+(streak>=3?1:0);
+        public int tier => (streams>=25?1:0)+(orders>=10?1:0)+(messages>=100?1:0)+(messages>=500?1:0);
         public string rarity => tier switch {
             4=>"Легендарная",3=>"Эпическая",2=>"Редкая",1=>"Необычная",_=>"Обычная"
         };
@@ -420,34 +420,49 @@ public sealed class Stats
     {
         login=login.Trim().TrimStart('@').ToLowerInvariant();
         if (!System.Text.RegularExpressions.Regex.IsMatch(login,@"^[a-z0-9_]{1,25}$")) return null;
-        var rows=Query(@"SELECT MIN(ts),MAX(ts),COUNT(*),COUNT(DISTINCT CASE WHEN stream NOT LIKE 'session-%' THEN NULLIF(stream,'') END),MAX(name)
+        lock (_lock) return ReadPassport(login);
+    }
+
+    private ViewerCard ReadPassport(string login)
+    {
+        var rows=Query(@"SELECT MIN(ts),MAX(ts),COUNT(*),COUNT(DISTINCT CASE WHEN stream NOT LIKE 'session-%' THEN NULLIF(stream,'') END)
             FROM chat WHERE login=$l COLLATE NOCASE",("$l",login));
         var r=rows[0];
         var tracks=Query(@"SELECT title,COUNT(*) n FROM played WHERE login=$l COLLATE NOCASE AND fallback=0
             GROUP BY title ORDER BY n DESC,MAX(ts) DESC LIMIT 5",("$l",login));
-        if (r[0] is DBNull && tracks.Count==0) return null;
         var orders=Scalar(@"SELECT COUNT(*) FROM music WHERE login=$l COLLATE NOCASE AND status='ok'
             AND kind IN ('order','priority')",("$l",login));
-        var streak=0;
-        foreach(var row in Query(@"SELECT id IN (SELECT DISTINCT stream FROM chat WHERE login=$l COLLATE NOCASE)
-            FROM streams ORDER BY started DESC",("$l",login)))
-        {
-            if(Convert.ToInt32(row[0])==0) break;
-            streak++;
-        }
-        var artist=Query(@"SELECT trim(substr(title,1,instr(title,' - ')-1)) FROM played
-            WHERE login=$l COLLATE NOCASE AND fallback=0 AND instr(title,' - ')>1
-            GROUP BY 1 COLLATE NOCASE ORDER BY COUNT(*) DESC,MAX(ts) DESC LIMIT 1",("$l",login));
+        if (r[0] is DBNull && tracks.Count==0 && orders==0) return null;
+        var points=Scalar(@"SELECT COALESCE(SUM(cost),0) FROM music
+            WHERE login=$l COLLATE NOCASE AND status='ok' AND kind='paid' AND cost>0",("$l",login));
+        var artist=Query(@"WITH titles AS (
+            SELECT ts,replace(replace(title,' – ',' - '),' — ',' - ') AS song
+            FROM played WHERE login=$l COLLATE NOCASE AND fallback=0
+        ), artists AS (
+            SELECT ts,trim(substr(song,1,instr(song,' - ')-1)) AS performer
+            FROM titles WHERE instr(song,' - ')>1
+        )
+        SELECT performer FROM artists WHERE performer<>''
+        GROUP BY performer COLLATE NOCASE
+        ORDER BY COUNT(*) DESC,MAX(ts) DESC,performer COLLATE NOCASE LIMIT 1",("$l",login));
         var messages=Convert.ToInt64(r[2]);
         var streams=Convert.ToInt64(r[3]);
         var badges=new List<string>();
         if(streams>=25) badges.Add("Ветеран канала");
         if(orders>=10) badges.Add("Меломан");
         if(messages>=100) badges.Add("Собеседник");
-        if(streak>=3) badges.Add("Завсегдатай");
+        if(messages>=1) badges.Add("Первое слово");
+        if(messages>=500) badges.Add("Голос чата");
+        if(messages>=2000) badges.Add("Душа чата");
+        if(streams>=1) badges.Add("Первый эфир");
+        if(streams>=10) badges.Add("Частый гость");
+        if(streams>=100) badges.Add("Сотня эфиров");
+        if(orders>=1) badges.Add("Первый заказ");
+        if(orders>=50) badges.Add("Диджей");
+        if(orders>=200) badges.Add("Музыкальный эксперт");
         if(badges.Count==0) badges.Add("Зритель канала");
         return new ViewerCard(login,r[0] is DBNull?null:r[0],r[1] is DBNull?null:r[1],messages,streams,
-            tracks,orders,streak,badges.ToArray(),artist.FirstOrDefault()?[0]?.ToString()??"");
+            tracks,orders,points,badges.ToArray(),artist.FirstOrDefault()?[0]?.ToString()??"");
 
     }
 

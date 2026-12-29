@@ -8,19 +8,19 @@ article{isolation:isolate;position:relative;overflow:hidden;margin:1.5vw;padding
 article.on{opacity:1;transform:none}
 .sky{position:absolute;inset:0;width:100%;z-index:-1}
 header,section,footer,aside,.face,span{display:flex;align-items:center}
-header{height:22vw;gap:3vw}
+header{min-height:22vw;padding:1vw 0;gap:3vw}
 .face{position:relative;flex:none;justify-content:center;width:13vw;height:13vw;border-radius:50%;background:linear-gradient(145deg,#a086ff,#5722cc 62%,#21114b);font:bold italic 7vw Geist,Arial;border:.48vw solid #151331;box-shadow:0 0 0 .36vw #98fff6,0 0 3vw #7760ff}
 .face:after{content:"✦";position:absolute;right:-.9vw;bottom:-.5vw;background:#79fae2;color:#151334;font: bold 2.7vw/3.6vw Arial;text-align:center;width:3.6vw;border:.36vw solid #151331;border-radius:50%}
 small{font-size:1.85vw;color:#8effec;font-weight:800;letter-spacing:.34vw}
 h1{font-size:5.7vw;font-weight:850;letter-spacing:-.24vw;line-height:1.13;margin:.45vw 0 .9vw;text-shadow:0 .25vw 1vw #110b32;max-width:70vw;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-#date{font-size:2.1vw;color:#e3defb}
+#date{white-space:pre-line;font-size:1.75vw;color:#e3defb}
 section{padding:1.7vw 0 2vw;border-block:1px solid #b2a1ff32;background:#100e2440}
 section div{flex:1;text-align:center;font-size:2.2vw;color:#c5c2e0}
 section div+div{border-left:1px solid #c8baff29}
 b{display:flex;align-items:center;justify-content:center;gap:1vw;font-size:4.35vw;font-weight:800;color:white;letter-spacing:-.15vw;margin-bottom:.35vw}
 b:before,span:before{content:"";width:3.2vw;height:3.2vw;mask:var(--icon) center/contain no-repeat;background:var(--ink);flex:none}
 section div:nth-child(3) b{color:#ffb867}
-footer{gap:1vw;padding:2.4vw 0;justify-content:flex-start}
+footer span{max-width:31%;font-size:1.75vw}footer{gap:1vw;padding:2.4vw 0;justify-content:flex-start}
 span{gap:.65vw;border-radius:1.2vw;padding:1vw 1.15vw;font-size:2.03vw;font-weight:650;color:var(--ink);background:color-mix(in srgb,currentColor 10%,transparent);border:1px solid color-mix(in srgb,currentColor 28%,transparent);white-space:nowrap}
 span:before{width:2.4vw;height:2.4vw}
 aside{gap:1.8vw;padding:1.9vw 0 2.8vw;border-top:1px solid #b2a1ff32}
@@ -98,16 +98,16 @@ i{background:linear-gradient(90deg,#9d72ff,var(--edge))}
 <path fill="url(#fade)" d="M0 0H800V182H0Z"/>
 </svg>
 <header><div class="face"><strong></strong><img alt="" hidden referrerpolicy="no-referrer"></div><div><small>STREAM PASSPORT</small><label id="rank"></label><h1></h1><div id="date"></div></div></header>
-<section><div><b></b>Сообщений</div><div><b></b>Эфиров</div><div><b></b>Подряд</div><div><b></b>Заказов</div></section>
+<section><div><b></b>Сообщений</div><div><b></b>Активных эфиров</div><div><b></b>Баллов за треки</div><div><b></b>Принято заказов</div></section>
 <footer></footer>
-<aside><div class="disc"></div><div><small>ЛЮБИМЫЙ ИСПОЛНИТЕЛЬ</small><p></p></div><div class="wave"></div></aside><i></i>
+<aside><div class="disc"></div><div><small>ЧАЩЕ ЗВУЧАЛ · ПО НАЗВАНИЯМ ТРЕКОВ</small><p></p></div><div class="wave"></div></aside><i></i>
 </article>
 <script>
 const card=document.querySelector("article"),bar=document.querySelector("i");
 const icons=[
  ["#ac96ff","M3 4h18v13H10l-6 4v-4H3z M8 10h.2m3.8 0h.2m3.8 0h.2"],
  ["#6df4dc","M3 5h18v13H3z M8 22h8 M10 9l5 2.5-5 2.5z"],
- ["#ffaf62","M13 2C14 9 3 10 5 17a7.5 7.5 0 0 0 14-1c1-5-3-10-6-14z M12 14q-6 7 0 8 6-1 0-8"],
+ ["#ffaf62","M12 2a10 10 0 1 0 0 20 10 10 0 1 0 0-20 M12 7l4 5-4 5-4-5z"],
  ["#f78ed2","M9 17V6l12-3v12 M9 17a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0 M21 15a3.5 3 0 1 1-7 0 3.5 3 0 1 1 7 0"],
  ["#ffd578","M2 6l5 5 5-8 5 8 5-5-3 11H5z M6 21h12"],
  ["#ff95d8","M3 14v-2a9 9 0 0 1 18 0v2 M3 13h5v8H5q-2 0-2-2z M21 13h-5v8h3q2 0 2-2z"],
@@ -140,22 +140,34 @@ function setAvatar(url){
   if(url)face.src=url;
   else face.removeAttribute("src");
 }
-function render({card:p,until:end,remaining,avatar=""}){
+function render({card:p,until:end,remaining,avatar="",accountCreated=null,followed=null}){
   if(!p||remaining<=0){hide();return}
   setAvatar(avatar);
+  const day=ts=>new Date(ts*1000).toLocaleDateString("ru-RU",{timeZone:"UTC"});
+  const days=followed?Math.max(0,Math.floor((Date.now()/1000-followed)/86400)):0;
+  document.querySelector("#date").textContent=[
+    accountCreated?"На Twitch с "+day(accountCreated):"",
+    followed?"Отслеживает с "+day(followed)+" · "+days+" дн.":"",
+    p.first?"Первое сообщение в истории Beg1nnnerOS · "+day(p.first):""
+  ].filter(Boolean).join("\n");
   if(until===end)return;
   until=end;
   card.dataset.tier=String(p.tier??0);
   document.querySelector("#rank").textContent=p.rarity||"Обычная";
-  for(const [name,active] of Object.entries({veteran:p.streams>=25,music:p.orders>=10,talk:p.messages>=100,regular:p.streak>=3}))
+  for(const [name,active] of Object.entries({veteran:p.streams>=25,music:p.orders>=10,talk:p.messages>=100,regular:p.messages>=500}))
     card.classList.toggle(name,active);
   document.querySelector(".face strong").textContent=p.login[0].toUpperCase();
   document.querySelector("h1").style.fontSize=Math.min(5.7,62/(p.login.length+1))+"vw";
   document.querySelector("h1").textContent="@"+p.login;
-  document.querySelector("#date").textContent=p.first?"В чате с "+new Date(p.first*1000).toLocaleDateString("ru-RU"):"";
-  document.querySelectorAll("b").forEach((el,k)=>el.textContent=[p.messages,p.streams,p.streak,p.orders][k].toLocaleString("ru-RU"));
-  document.querySelector("footer").replaceChildren(...p.badges.map(text=>{
-    const span=document.createElement("span");icon(span,({"Ветеран канала":4,"Меломан":5,"Собеседник":6,"Завсегдатай":7})[text]??7);
+
+  const values=[p.messages,p.streams,p.points??"—",p.orders];
+  document.querySelectorAll("b").forEach((el,k)=>{
+    el.textContent=values[k].toLocaleString("ru-RU");
+    el.style.fontSize=Math.min(4.35,25/el.textContent.length)+"vw";
+  });
+  const visibleBadges=p.badges.length>3 ? [...p.badges.slice(0,2),"Ещё "+(p.badges.length-2)] : p.badges;
+  document.querySelector("footer").replaceChildren(...visibleBadges.map(text=>{
+    const span=document.createElement("span");icon(span,({"Ветеран канала":4,"Меломан":5,"Собеседник":6,"Голос чата":7})[text]??7);
     span.textContent=text;return span;
   }));
   document.querySelector("aside").style.display=p.artist?"flex":"none";

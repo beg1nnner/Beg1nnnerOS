@@ -1,4 +1,8 @@
 {
+ "Автоматически подтверждать музыкальные награды в Twitch": "Automatically fulfill music rewards on Twitch",
+ "Выключите, чтобы вручную подтверждать заказы, треки вне очереди и пропуски в очереди наград Twitch. Возвраты за отклонённые заказы останутся автоматическими.": "Turn off to manually fulfill standard requests, priority tracks and skips in the Twitch reward queue. Rejected requests will still be refunded automatically.",
+ "Подтвердите вручную в очереди наград Twitch": "Fulfill manually in the Twitch reward queue",
+ "Заказ за баллы канала": "Channel Points request",
  "Бесплатное участие по слову в чате. У всех участников равные шансы.": "Free entry via a chat keyword. All participants have equal chances.",
  "Защита и награды": "Safety and rewards",
  "Укажите слово для бесплатного участия (например !участвую)": "Enter a keyword for free entry (for example !join)",

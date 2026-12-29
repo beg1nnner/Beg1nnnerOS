@@ -2,6 +2,7 @@ using Beg1nnnerOS.Twitch;
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Security.Cryptography;
 using System.Net.Http;
 using System.Text.Json;
 using System.Threading;
@@ -57,7 +58,7 @@ public sealed class Telemetry
         s.ListedId==CurrentChannel && hub.Stream.Live ? CurrentLogin : "";
     public object Info()=>new {
         login=CurrentLogin,listed=CurrentChannel!="" && state?.ListedId==CurrentChannel,
-        origin,enabled=state?.Enabled==true,
+        passportStatus=PassportStatus,origin,enabled=state?.Enabled==true,
         channel=CurrentChannel!="" && state?.Channel==CurrentChannel,
         community=state?.Community!=null,tracks=state?.Plays!=null,ready=CurrentChannel!="",status,pending=state?.Enabled==false
     };
@@ -100,6 +101,17 @@ public sealed class Telemetry
         modules.Clear();
         errors=hub.Log.Errors;
         await Send();
+    }
+
+    private readonly Guid doctorSession=Guid.NewGuid();
+    internal async Task SendDoctor(string stage)
+    {
+        if(!hub.S.Bool("music.doctor_share",false) || hub.SafeMode)return;
+        try {
+            using var result=await AnalyticsHttp.Post(client,DefaultOrigin+"/v1/doctor",
+                new {session=doctorSession,stage,version=Config.Version},hub.Health.Token);
+            if(!result.IsSuccessStatusCode)hub.Doctor.Add("Статистика · HTTP "+(int)result.StatusCode);
+        } catch { hub.Doctor.Add("Статистика · сервер недоступен"); }
     }
 
     private async Task Send()
@@ -178,8 +190,108 @@ public sealed class Telemetry
         } finally {sending.Release();}
     }
 
+    private string passportState="";
+    private string passportLogin="";
+    public string PassportStatus => CurrentLogin=="" ? "Подключите Twitch" :
+        !hub.S.Bool("ui.passport_web",true) ? "Выдача выключена" :
+        passportLogin==CurrentLogin ? passportState : "Ожидает подключения";
+
+    private string KeyFile(string channel) => Path.Combine(Config.Profile,"passport-"+channel+".bin");
+    private readonly SemaphoreSlim linking=new(1,1);
+
+    public async Task<string> StartPassportLink()
+    {
+        if (!await linking.WaitAsync(0)) throw new UserError("Подключение уже запущено");
+        try {
+            var channel=CurrentLogin;
+            if (channel=="" || hub.SafeMode || !hub.S.Bool("ui.passport_web",true))
+                throw new UserError("Подключите Twitch и включите выдачу паспортов в обычном режиме");
+            var key=Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+            using var request=new HttpRequestMessage(HttpMethod.Post,DefaultOrigin+"/passport/link");
+            request.Headers.Add("X-BOS","1");
+            request.Headers.Add("X-Passport-Key",key);
+            request.Content=new StringContent(JsonSerializer.Serialize(new {channel}),System.Text.Encoding.UTF8,"application/json");
+            using var response=await client.SendAsync(request,hub.Health.Token);
+            response.EnsureSuccessStatusCode();
+            using var json=JsonDocument.Parse(await response.Content.ReadAsStringAsync(hub.Health.Token));
+            var ticket=json.RootElement.GetProperty("ticket").GetString();
+            if (channel!=CurrentLogin || !System.Text.RegularExpressions.Regex.IsMatch(ticket,"^[a-f0-9]{48}$"))
+                throw new UserError("Запустите подключение заново");
+            var file=KeyFile(channel)+".pending";
+            File.WriteAllBytes(file+".tmp",ProtectedData.Protect(System.Text.Encoding.UTF8.GetBytes(key),null,DataProtectionScope.CurrentUser));
+            File.Move(file+".tmp",file,true);
+            passportLogin=channel;
+            passportState="Сверьте код "+ticket[..8].ToUpperInvariant()+" в браузере · 5 минут";
+            Desktop.Shell.OpenUrl(DefaultOrigin+"/passport#"+ticket);
+            return passportState;
+        } finally { linking.Release(); }
+    }
+
+    private async Task ExchangePassports()
+    {
+        if (hub.SafeMode || !hub.S.Bool("ui.passport_web", true) || CurrentLogin=="") return;
+        var channel=CurrentLogin;
+        var file=KeyFile(channel);
+        var pending=file+".pending";
+        if (!await linking.WaitAsync(0)) return;
+        try {
+            if (File.Exists(pending)) {
+                if (File.GetLastWriteTimeUtc(pending)>DateTime.UtcNow.AddMinutes(-6)) {
+                    if (await TryPassportKey(channel,ReadProtectedKey(pending))) {
+                        File.Move(pending,file,true);
+                        passportLogin=channel;
+                        passportState="Подключено · @"+channel;
+                        return;
+                    }
+                } else {
+                    File.Delete(pending);
+                    passportState="Время истекло. Подключите паспорта повторно";
+                }
+            }
+            string key;
+            if (File.Exists(file)) key=ReadProtectedKey(file);
+            else {
+                var old=Path.Combine(AppContext.BaseDirectory,"passport-channel.json");
+                if (!File.Exists(old)) return;
+                using var config=JsonDocument.Parse(File.ReadAllText(old));
+                if (config.RootElement.GetProperty("channel").GetString()!=channel) return;
+                key=config.RootElement.GetProperty("key").GetString();
+            }
+            var ok=await TryPassportKey(channel,key);
+            if (!File.Exists(pending)) {
+                passportLogin=channel;
+                passportState=ok?"Подключено · @"+channel:"Повторите подключение";
+            }
+        } finally { linking.Release(); }
+    }
+
+    private static string ReadProtectedKey(string file) =>
+        System.Text.Encoding.UTF8.GetString(ProtectedData.Unprotect(File.ReadAllBytes(file),null,DataProtectionScope.CurrentUser));
+
+    private async Task<bool> TryPassportKey(string channel,string key)
+    {
+        object payload=new {channel};
+        for (int i=0;i<5;i++) {
+            if (CurrentLogin!=channel || !hub.S.Bool("ui.passport_web",true)) return false;
+            using var request=new HttpRequestMessage(HttpMethod.Post,"https://stats.beg1nnner.ru/passport/exchange");
+            request.Headers.Add("X-BOS","1");
+            request.Headers.Add("X-Passport-Key",key);
+            request.Content=new StringContent(JsonSerializer.Serialize(payload),System.Text.Encoding.UTF8,"application/json");
+            using var result=await client.SendAsync(request,hub.Health.Token);
+            if (result.StatusCode==System.Net.HttpStatusCode.Forbidden) return false;
+            result.EnsureSuccessStatusCode();
+            using var json=JsonDocument.Parse(await result.Content.ReadAsStringAsync(hub.Health.Token));
+            if (!json.RootElement.TryGetProperty("login",out var login)) return true;
+            var p=await hub.ViewerPassport(login.GetString());
+            payload=new {channel,owner=json.RootElement.GetProperty("owner").GetString(),
+                card=p==null?null:new {channel,p.login,p.messages,p.streams,p.orders,p.points,p.created,p.followed,p.first,p.last,artist=p.artist.Length>120?p.artist[..120]:p.artist}};
+        }
+        return true;
+    }
+
     public async Task Run()
     {
+        long nextExchange=0;
         errors=hub.Log.Errors;
         while(!hub.Health.Token.IsCancellationRequested) {
             if(dirty && state!=null) {
@@ -195,6 +307,10 @@ public sealed class Telemetry
                 if(hub.EventSub.Connected)modules.Add("twitch");
             }
             if(state!=null && (Environment.TickCount64>=next || lastListing!=PublicLogin(state))) await Send();
+            if (Environment.TickCount64>=nextExchange) {
+                nextExchange=Environment.TickCount64+15000;
+                try { await ExchangePassports(); } catch (Exception) { nextExchange=Environment.TickCount64+60000; }
+            }
             await Task.Delay(5000,hub.Health.Token);
         }
     }

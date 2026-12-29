@@ -62,6 +62,8 @@ public sealed class RuntimeHealth
         else if(!hub.EventSub.Connected && !hub.SafeMode) list.Add("Нет событий Twitch. Переподключите EventSub.");
         if(hub.Music.ObsMode && !hub.Music.ObsConnected) list.Add("Откройте источник /music-obs в OBS и обновите его кэш.");
         if(hub.Stats.Integrity=="ERROR") list.Add("Ошибка SQLite. Закройте программу и сохраните копию stats.sqlite.");
+        if(hub.SourceStats.YoutubeErrors>0) list.Add("Были ошибки YouTube. Проверьте версию yt-dlp и связь с YouTube.");
+        if(hub.Yandex.Token!="" && hub.Yandex.Status=="токен не принят") list.Add("Проверьте подключение Яндекс Музыки.");
         if(lag>150) list.Add("Задержка панели. Включите экономный режим.");
         return list.ToArray();
     }
@@ -169,7 +171,25 @@ public sealed class RuntimeHealth
         catch (IOException) { }
         catch (UnauthorizedAccessException) { }
     }
+    private bool probing;
+    internal async Task ProbeSources()
+    {
+        if(probing) return;
+        probing=true;
+        try
+        {
+            await hub.YtDlp.CheckVersion();
+            if(hub.Yandex.Token!="")
+            {
+                try { await hub.Yandex.Check(); }
+                catch { if(hub.Yandex.Status!="токен не принят") hub.Yandex.Status="не удалось проверить подключение"; }
+            }
+        }
+        finally { probing=false; }
+    }
     public object State() => new {
+        doctorHistory=hub.Doctor.History.ToArray(), musicStats=hub.SourceStats.Snapshot(), probing, ytVersion=hub.YtDlp.VersionCheck,
+        ymStatus=hub.Yandex.Token==""?"не подключена":hub.Yandex.Status==""?"не проверена":hub.Yandex.Status,
         systemCpu,webRam,obsRam,interval=Interval,advice=Advice(),
         sources=Sources.Select(x=>new {name=x.Key,status=ActionLog.Now-x.Value.at>10?"нет данных":!x.Value.visible?"скрыт":x.Value.active==false?"вне эфира":x.Value.active==true?"виден":"активность неизвестна"}).ToArray(),
         ahead=hub.Music.Ahead,checks=hub.Music.Queue.Take(hub.Music.Ahead).Select(t=>new {title=t.Title,status=hub.Music.Checks.GetValueOrDefault(t.Vid,"ожидание")}).ToArray(),

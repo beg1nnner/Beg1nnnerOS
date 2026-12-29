@@ -132,7 +132,7 @@ public sealed class Commands
         if(badges) return $"@{p.login} · {p.rarity} · "+string.Join(" · ",p.badges);
         if (_hub.S.Bool("ui.passport_chat") && _hub.Stream.Live && !_hub.CardActive)
             _hub.ShowCard(p);
-        return $"@{p.login} · эфиров в чате {p.streams} · сообщений {p.messages} · заказов {p.orders} · серия {p.streak}";
+        return $"@{p.login} · эфиров в чате {p.streams} · сообщений {p.messages} · принято заказов {p.orders} · потрачено на треки {p.points} баллов";
     }
 
     public JsonArray Custom => (JsonArray)Store.Data["custom"];

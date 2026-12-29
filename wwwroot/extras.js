@@ -687,6 +687,9 @@ function capRender() {
   vcRender(c);
 }
 
+function passportDate(ts){
+  return new Date(ts*1000).toLocaleString("ru-RU",{timeZone:"UTC",dateStyle:"short",timeStyle:"short"})+" UTC";
+}
 async function showPassport(login){
   if(DEMO.on)return;
   await api("/passport-show",{login:login.trim()});
@@ -729,11 +732,13 @@ function streamInsights({summary:s,insights:i,events}) {
     try {
       const p=await api("/passport/"+encodeURIComponent(input.value.trim().replace(/^@/,"")));
       if(id!==seq)return;
-      out.textContent="@"+p.login+" · "+(p.first?"Первое сообщение "+dt(p.first)+" · Последнее "+dt(p.last):"Нет сообщений")+
-        " · Сообщений "+p.messages+" · Эфиров в чате "+p.streams+" · Часто звучали по заказу зрителя ";
+      const follow=p.followed?passportDate(p.followed)+" ("+Math.max(0,Math.floor((Date.now()/1000-p.followed)/86400))+" дн.)":"—";
+      out.textContent="@"+p.login+" · На Twitch с "+(p.created?passportDate(p.created):"—")+
+        " · Отслеживает канал с "+follow+" · "+(p.first?"Первое сообщение в истории Beg1nnnerOS "+passportDate(p.first)+" · Последнее "+passportDate(p.last):"Нет сообщений")+
+        " · Сообщений "+p.messages+" · Активных эфиров "+p.streams+" · Часто звучали по заказу зрителя ";
       const tracks=document.createElement("span");tracks.innerHTML=top(p.tracks);out.append(tracks);
       const details=document.createElement("div");
-      details.textContent=p.rarity+" · Заказов "+p.orders+" · Серия эфиров "+p.streak+" · Исполнитель "+(p.artist||"—")+" · "+p.badges.join(" · ");
+      details.textContent=p.rarity+" · Принято заказов "+p.orders+" · Баллов за треки "+p.points+" · Частый исполнитель по заголовкам "+(p.artist||"—")+" · "+p.badges.join(" · ");
       const show=document.createElement("button");show.className="sm";show.textContent="Показать в OBS";
       show.onclick=()=>showPassport(p.login);out.append(details,show);
       const channel=ST?.ready?.streamer?.login?.toLowerCase();
@@ -741,8 +746,8 @@ function streamInsights({summary:s,insights:i,events}) {
         const exportCard=document.createElement("button");
         exportCard.className="sm";exportCard.type="button";exportCard.textContent="Паспорт для зрителя · JSON";
         exportCard.onclick=()=>{
-          const {login,messages,streams,orders,streak}=p;
-          const file=new Blob([JSON.stringify({login,channel,messages,streams,orders,streak})],{type:"application/json"});
+          const {login,messages,streams,orders,points,created,followed}=p;
+          const file=new Blob([JSON.stringify({login,channel,messages,streams,orders,points,created,followed,first:p.first,last:p.last,artist:(p.artist||"").slice(0,120)})],{type:"application/json"});
           const a=document.createElement("a");
           a.href=URL.createObjectURL(file);a.download="passport-"+login+".json";a.click();
           setTimeout(()=>URL.revokeObjectURL(a.href),3000);

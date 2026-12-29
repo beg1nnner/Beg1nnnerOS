@@ -122,27 +122,64 @@ public sealed class YtDlp
                 DateTime.UtcNow - last < TimeSpan.FromDays(1))
                 return;
             var latest = await LatestVersion();
-            File.WriteAllText(StampPath, DateTime.UtcNow.ToString("o"));
-            if (latest == "" || latest == CurrentVersion()) return;
+            if (latest == "") { VersionCheck="GitHub не ответил"; return; }
+            if (latest == CurrentVersion())
+            {
+                VersionCheck=latest+" · актуальная";
+                File.WriteAllText(StampPath,DateTime.UtcNow.ToString("o"));
+                return;
+            }
+            VersionCheck="доступна версия "+latest;
             // ждём, пока не работает ни один процесс yt-dlp (не дольше 10 минут)
             for (var i = 0; i < 600 && _running > 0; i++) await Task.Delay(1000);
             if (_running > 0) return;
             await _installLock.WaitAsync();
-            try { await Install(latest); }
+            try { await Install(latest); VersionCheck=latest+" · актуальная"; File.WriteAllText(StampPath,DateTime.UtcNow.ToString("o")); }
             finally { _installLock.Release(); }
         }
         catch (Exception e) { _hub.Log.Add("skip", "yt-dlp: " + e.Message); }
     }
 
     /// <summary>Запуск yt-dlp; при обрыве защищённого соединения — ещё одна попытка через 2 с.</summary>
+    internal string VersionCheck = "версия не проверена";
+    private bool checking;
+    internal async Task CheckVersion()
+    {
+        if(checking) return;
+        checking=true;
+        VersionCheck="проверка…";
+        try
+        {
+            var installed=(await RunOnce(new[]{"--version"},TimeSpan.FromSeconds(15),true)).Trim();
+            var latest=await LatestVersion();
+            VersionCheck=installed+(latest==""?" · нет ответа GitHub":
+                installed==latest?" · актуальная":" · последняя стабильная "+latest+
+                (File.Exists(BundledPath)?" · проверьте yt-dlp.exe рядом с программой":" · проверьте обновление при запуске"));
+        }
+        catch { VersionCheck="не удалось запустить yt-dlp"; }
+        finally { checking=false; }
+    }
+
+    private string Failure(string stderr,int code)
+    {
+        var line=SourcePolicy.Diagnostic(stderr,code);
+        _hub.Log.Add("skip","yt-dlp: "+line);
+        _hub.SourceStats.LastError=line;
+        _hub.SourceStats.YoutubeErrors++;
+        return line;
+    }
+
     private async Task<string> Run(IEnumerable<string> args, TimeSpan timeout)
     {
         var list = args.ToList();
         try { return await RunOnce(list, timeout); }
-        catch (ResolveException e) when (e.Message.StartsWith("соединение с YouTube обрывается"))
+        catch (ResolveException e) when (SourcePolicy.Transient(e.Message))
         {
-            await Task.Delay(2000);
-            return await RunOnce(list, timeout);
+            _hub.SourceStats.Retries++;
+            await Task.Delay(2000,_hub.Health.Token);
+            var result=await RunOnce(list, timeout);
+            _hub.SourceStats.Recovered++;
+            return result;
         }
     }
 
@@ -167,7 +204,7 @@ public sealed class YtDlp
             WorkingDirectory = Path.GetDirectoryName(exe),
         };
         // повторы спасают от разовых обрывов соединения (SSL, таймауты) по пути до YouTube
-        var common = plain ? Array.Empty<string>() : new[] { "--encoding", "utf-8", "--no-warnings", "--extractor-retries", "3", "--retries", "5", "--socket-timeout", "20" };
+        var common = plain ? Array.Empty<string>() : new[] { "--encoding", "utf-8", "--extractor-retries", "3", "--retries", "5", "--socket-timeout", "20" };
         foreach (var a in common.Concat(args)) psi.ArgumentList.Add(a);
         return psi;
     }
@@ -189,16 +226,14 @@ public sealed class YtDlp
             catch (OperationCanceledException)
             {
                 try { p.Kill(true); } catch { }
+                Failure("YouTube не ответил вовремя",-1);
                 throw new ResolveException("YouTube не ответил вовремя");
             }
             var stdout = await outTask;
             var stderr = await errTask;
             if (p.ExitCode != 0)
             {
-                var lines = stderr.Split('\n').Select(l => l.Trim()).Where(l => l != "").ToList();
-                var line = lines.LastOrDefault(l => l.StartsWith("ERROR")) ?? lines.LastOrDefault() ?? "ошибка yt-dlp";
-                line = line.Replace("ERROR: ", "");
-                _hub.Log.Add("skip", "yt-dlp: " + (line.Length > 300 ? line[..300] : line));   // оригинал — для диагностики
+                var line = Failure(stderr,p.ExitCode);
                 throw new ResolveException(Explain(line));
             }
             return stdout;
@@ -232,6 +267,9 @@ public sealed class YtDlp
         (new[] { "http error 403", "403 forbidden" }, FileDenied),
         (new[] { "forbidden" }, "сервер отклонил загрузку аудио"),
         (new[] { "unable to extract", "nsig", "signature" }, "YouTube что-то изменил, yt-dlp скоро обновится. Попробуйте позже"),
+        (new[] { "http error 500","http error 502","http error 503","http error 504","bad gateway","service unavailable" }, "временная ошибка сервера YouTube"),
+        (new[] { "certificate verify failed" }, "не удалось проверить сертификат YouTube"),
+        (new[] { "no supported javascript runtime","javascript runtime could not be found","challenge solving failed" }, "yt-dlp не обработал JavaScript. Проверьте версию загрузчика"),
         (new[] { "ssl", "certificate verify", "eof occurred", "connection reset", "remote end closed" },
             "соединение с YouTube обрывается: мешает VPN, антивирус (проверка HTTPS) или провайдер"),
         (new[] { "failed to resolve", "no such host", "timed out", "timeout", "getaddrinfo", "connection", "network is unreachable", "urlopen error" }, "нет связи с YouTube"),
@@ -271,6 +309,15 @@ public sealed class YtDlp
     public static string FormatViews(long n) => n.ToString("N0", System.Globalization.CultureInfo.GetCultureInfo("ru-RU"));
 
     /// <summary>Сведения о видео по ссылке.</summary>
+    internal async Task<bool> AudioAvailable(string url)
+    {
+        var json=await Run(new[]{"-j","--no-playlist","-f",AudioFormat,url},TimeSpan.FromSeconds(45));
+        var row=json.Split('\n').FirstOrDefault(l=>l.TrimStart().StartsWith("{"));
+        if(row==null) return false;
+        var codec=J.ParseLoose(row).Str("acodec");
+        return codec!="" && codec!="none";
+    }
+
     public async Task<Track> ByUrl(string url, string source)
     {
         var json = await Run(new[] { "-j", "--no-playlist", url }, TimeSpan.FromSeconds(60));
@@ -424,14 +471,20 @@ public sealed class YtDlp
             {
                 // Сведения уже переданы очереди. Не повторяем поиск и не используем частичный файл.
                 _hub.Log.Add("music", "YouTube · HTTP 403. Повторно проверяю аудиоформаты этого видео.");
+                _hub.SourceStats.Retries++;
                 var video = "https://www.youtube.com/watch?v=" + Uri.EscapeDataString(job.Id);
                 await RunJobOnce(job, video, source, cacheDir, true, Path.Combine(dir, "retry"), sw, true);
+                _hub.SourceStats.Recovered++;
             }
-            catch (ResolveException e) when (!job.Cancelled && !job.Info.IsCompleted &&
-                                              e.Message.StartsWith("соединение с YouTube обрывается"))
+            catch (ResolveException e) when (!job.Cancelled && !job.Info.IsFaulted && (!job.Info.IsCompleted || job.Id.Length>0) &&
+                                              SourcePolicy.Transient(e.Message))
             {
-                await Task.Delay(2000);
-                await RunJobOnce(job, url, source, cacheDir, download, Path.Combine(dir, "retry"), sw, true);
+                _hub.SourceStats.Retries++;
+                await Task.Delay(2000,_hub.Health.Token);
+                if(job.Cancelled) throw new ResolveException("загрузка отменена");
+                var target=job.Info.IsCompletedSuccessfully ? "https://www.youtube.com/watch?v="+Uri.EscapeDataString(job.Id) : url;
+                await RunJobOnce(job, target, source, cacheDir, download, Path.Combine(dir, "retry"), sw, true);
+                _hub.SourceStats.Recovered++;
             }
         }
         catch (Exception e)
@@ -476,7 +529,10 @@ public sealed class YtDlp
                 while ((l = await p.StandardError.ReadLineAsync()) != null)
                 {
                     if (job.LaunchSec < 0) job.LaunchSec = sw.Elapsed.TotalSeconds - started;
-                    lock (stderr) stderr.AppendLine(l);
+                    lock (stderr) {
+                        stderr.AppendLine(l.Length>4096?l[..4096]:l);
+                        if(stderr.Length>32768)stderr.Remove(0,stderr.Length-16384);
+                    }
                 }
             });
             var outTask = Task.Run(async () =>
@@ -515,12 +571,14 @@ public sealed class YtDlp
             if (await Task.WhenAny(exited, job.Info, infoTimeout) == infoTimeout && !job.Info.IsCompleted)
             {
                 try { p.Kill(true); } catch { }
+                Failure("YouTube не ответил вовремя",-1);
                 throw new ResolveException("YouTube не ответил вовремя");
             }
             try { await exited; }
             catch (OperationCanceledException)
             {
                 try { p.Kill(true); } catch { }
+                Failure("YouTube не ответил вовремя",-1);
                 throw new ResolveException("YouTube не ответил вовремя");
             }
             await Task.WhenAll(outTask, errTask);
@@ -528,10 +586,7 @@ public sealed class YtDlp
             if (p.ExitCode != 0)
             {
                 string text; lock (stderr) text = stderr.ToString();
-                var lines = text.Split('\n').Select(l => l.Trim()).Where(l => l != "").ToList();
-                var line = lines.LastOrDefault(l => l.StartsWith("ERROR")) ?? lines.LastOrDefault() ?? "ошибка yt-dlp";
-                line = line.Replace("ERROR: ", "");
-                _hub.Log.Add("skip", "yt-dlp: " + (line.Length > 300 ? line[..300] : line));
+                var line = Failure(text,p.ExitCode);
                 if (job.Info.IsFaulted) await job.Info;   // своя причина (эфир) — её и показываем
                 if (RetryAudio(line, download, retried, job)) throw new AudioDeniedException();
                 throw new ResolveException(Explain(line));

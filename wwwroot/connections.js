@@ -34,12 +34,21 @@ async function deviceLogin(kind, box, onOk) {
 // ---------- проверка связи с YouTube ----------
 async function ytCheck(box) {
   const el = $(box); el.classList.remove("hidden");
-  el.innerHTML = '<div class="chk"><span class="ic wait"><i class="spin" aria-hidden="true"></i></span><div>Проверяю DNS, соединение и загрузчик… (до 30 секунд)</div></div>';
+  el.innerHTML = '<div class="chk"><span class="ic wait"><i class="spin" aria-hidden="true"></i></span><div>YouTube Doctor 2.0 · Проверяю сеть, загрузку, файл и вывод звука. Это может занять несколько минут…</div></div>';
   let r;
   try { r = await api("/tools/youtube-check", {}); } catch (e) { el.innerHTML = '<div class="err">Проверка не удалась</div>'; return; }
   el.innerHTML = r.steps.map(s => `<div class="chk"><span class="ic ${s.ok ? "ok" : "bad"}">${s.ok ? ICON.check : ICON.x}</span>
       <div><b>${esc(s.name)}</b> — ${esc(s.detail)}${s.advice ? `<div class="small muted u-mt-1">${esc(s.advice)}</div>` : ""}</div></div>`).join("")
     + `<div class="small u-mt-2 u-fw-600 ${r.ok ? "ok" : "warn"}">${esc(r.summary)}</div>`;
+  if(r.report){
+    const copy=document.createElement("button");copy.className="sm";
+    copy.textContent="Скопировать отчёт разработчику";
+    copy.onclick=async()=>{
+      try{await navigator.clipboard.writeText(r.report);toast("Отчёт скопирован")}
+      catch{const t=document.createElement("textarea");t.value=r.report;el.append(t);t.select();toast("Скопируйте выделенный текст")}
+    };
+    el.append(copy);
+  }
 }
 
 // ---------- пульт с телефона ----------

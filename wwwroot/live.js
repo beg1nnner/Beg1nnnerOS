@@ -54,7 +54,7 @@ async function poll(pushed) {
   npTint(art);
   $("np-like").querySelector("span").textContent = c && c.liked ? "В избранном" : "В избранное";
   $("np-paid").classList.toggle("hidden", !(c && c.paid));
-  $("np-paid").title = tr(m.pay === "settling" ? "Ожидается подтверждение Twitch" : m.pay === "manual" ? "Проверьте вручную на Twitch" : m.pay === "pending" ? "Баллы спишутся после 30 секунд воспроизведения" : m.pay === "refunded" ? "Баллы возвращены" : "Баллы списаны");
+  $("np-paid").title = tr(m.pay === "awaiting_staff" || (m.pay === "pending" && m.auto_confirm === false) ? "Подтвердите вручную в очереди наград Twitch" : m.pay === "settling" ? "Ожидается подтверждение Twitch" : m.pay === "manual" ? "Проверьте вручную на Twitch" : m.pay === "pending" ? "Баллы спишутся после 30 секунд воспроизведения" : m.pay === "refunded" ? "Баллы возвращены" : "Баллы списаны");
   window.MUS_Q = m.queue; window.MUS_BENCH = m.bench; window.MUS_AVG = m.avg_start;
   if (m.bench) benchRender(m.bench);
   $("np-like").classList.toggle("liked", !!(c && c.liked)); $("np-like").disabled = !c;
@@ -93,7 +93,7 @@ async function poll(pushed) {
   $("live-qn").textContent = m.queue.length ? `${m.queue.length} · ${fmt(qsec)}` : "";
   $("nb-music").textContent = m.queue.length || "";
   setHTML("m-queue", m.queue.map((t, i) => `<tr><td class="num muted u-w-56px u-ws-nowrap">${String(i + 1).padStart(2, "0")}${t.priority === 3 ? `<span class="prio-ic" title="${tr("Вне очереди")}">${ICON.zap}</span>` : t.priority ? `<span class="prio-ic" title="${tr("Приоритет")}">${ICON.star}</span>` : ""}</td>
-    <td><span class="u-d-flex u-ai-center u-gap-3"><span class="cv-sm" style="color:${avColor(t.requester)}">${artImg(t) || ICO_MUSIC}</span><a href="${esc(t.page_url)}" target="_blank" data-noi18n>${esc(t.title)}</a>${t.pay === "pending" ? `<span class="pill l" title="${esc(tr("Баллы спишутся, когда трек заиграет"))}">${tr("баллы")}</span>` : ""}</span></td><td class="num muted">${fmt(t.duration)}</td>
+    <td><span class="u-d-flex u-ai-center u-gap-3"><span class="cv-sm" style="color:${avColor(t.requester)}">${artImg(t) || ICO_MUSIC}</span><a href="${esc(t.page_url)}" target="_blank" data-noi18n>${esc(t.title)}</a>${t.pay === "pending" ? `<span class="pill l" title="${esc(tr("Заказ за баллы канала"))}">${tr("баллы")}</span>` : ""}</span></td><td class="num muted">${fmt(t.duration)}</td>
     <td>${t.requester ? `<span class="u-d-inline-flex u-ai-center u-gap-2"><span class="av" style="background:${avColor(t.requester)}">${esc(t.requester[0])}</span><span data-noi18n>${CreatorName.html(t.requester,t.login)}</span></span>` : '<span class="muted">вручную</span>'}</td>
     <td class="row u-fw-nowrap"><button class="ib" title="Выше" aria-label="Переместить выше" onclick="api('/music/move',{id:'${t.id}',delta:-1})">${ICON.up}</button><button class="ib" title="Ниже" aria-label="Переместить ниже" onclick="api('/music/move',{id:'${t.id}',delta:1})">${ICON.down}</button>
     <button class="ib danger" onclick="qRemove('${t.id}')" title="${t.pay === "pending" ? "Удалить и вернуть баллы" : "Удалить"}" aria-label="${t.pay === "pending" ? "Удалить и вернуть баллы" : "Удалить"}">${t.pay === "pending" ? ICON.undo : ICON.trash}</button></td></tr>`).join("")

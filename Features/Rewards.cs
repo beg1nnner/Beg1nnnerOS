@@ -239,14 +239,17 @@ public sealed class Rewards
         }
     }
 
+    private bool AutoConfirm => _hub.S.Bool("music.auto_confirm", true);
+
     public void Schedule(Track t, bool confirm, bool tell)
     {
         if (t?.Redemption == null || t.Pay != "pending") return;
         var (rid,id,cost) = t.Redemption.Value;
         if (string.IsNullOrEmpty(id)) return;
         if (_ledger.Data[id] != null) { t.Pay = _ledger.Data[id].Str("state"); return; }
+        var initialState = confirm && !AutoConfirm ? "awaiting_staff" : "settling";
         _ledger.Data[id] = new JsonObject {
-            ["rid"]=rid, ["confirm"]=confirm, ["cost"]=cost, ["state"]="settling",
+            ["rid"]=rid, ["confirm"]=confirm, ["cost"]=cost, ["state"]=initialState,
             ["name"]=t.Requester, ["login"]=t.Login, ["title"]=t.Title,
             ["stream"]=_hub.Stream.Key, ["channel"]=_hub.Twitch.BroadcasterId, ["tell"]=tell
         };
@@ -257,22 +260,29 @@ public sealed class Rewards
             _hub.Log.Error("Проверьте награду вручную на Twitch. Ошибка записи операции " + e.Message);
             return;
         }
-        t.Pay = "settling";
+        t.Pay = initialState;
         _hub.Music.SaveQueue(true);
+        if (initialState == "awaiting_staff")
+        {
+            _hub.Log.Add("music", $"Подтвердите в очереди Twitch · {t.Requester} · {t.Title}");
+            return;
+        }
         _hub.Loop.Start(() => Deliver(id,t));
     }
 
     internal static async Task<bool> Reconcile(string target, Func<Task<string>> read,
-        Func<Task> apply, Func<int,Task> wait, Action<Exception> log)
+        Func<Task> apply, Func<int,Task> wait, Action<Exception> log, Func<bool> allowed = null)
     {
         foreach (var delay in new[] {0,3000,8000})
         {
             if (delay > 0) await wait(delay);
             try
             {
+                if (allowed != null && !allowed()) return false;
                 var state = await read();
                 if (state == target) return true;
                 if (state != "UNFULFILLED") return false;
+                if (allowed != null && !allowed()) return false;
                 await apply();
                 return true;
             }
@@ -284,7 +294,7 @@ public sealed class Rewards
     private async Task Deliver(string id,Track track)
     {
         var item = _ledger.Data[id];
-        if (item == null || item.Str("state") is "done" or "refunded" || !_processing.Add(id)) return;
+        if (item == null || item.Str("state") is "done" or "refunded" or "awaiting_staff" || !_processing.Add(id)) return;
         try
         {
             var rid = item.Str("rid");
@@ -294,6 +304,7 @@ public sealed class Rewards
             for (var i=0; i<60 && !tw.Streamer.Ready; i++) await Task.Delay(1000);
             bool Available() => tw.Streamer.Ready && !IsForeign(rid) &&
                 (item.Str("channel") == "" || item.Str("channel") == tw.BroadcasterId);
+            bool Allowed() => !confirm || AutoConfirm;
             var success = await Reconcile(target, async () =>
             {
                 if (!Available()) return "";
@@ -302,13 +313,18 @@ public sealed class Rewards
                 var row = reply.Arr("data")?.FirstOrDefault(x=>x.Str("id")==id);
                 return row.Str("status").ToUpperInvariant();
             }, () => Available() ? tw.SetRedemption(rid,id,target) : Task.FromException(new InvalidOperationException()),
-            ms=>Task.Delay(ms),e=>_hub.Log.Add("skip","Проверка операции Twitch: " + e.Message));
-            var result = !success ? "manual" : confirm ? "done" : "refunded";
+            ms=>Task.Delay(ms),e=>_hub.Log.Add("skip","Проверка операции Twitch: " + e.Message), Allowed);
+            var result = success ? (confirm ? "done" : "refunded") : (Allowed() ? "manual" : "awaiting_staff");
             item["state"] = result;
             _ledger.Save();
             if (track != null) { track.Pay = result; _hub.Music.SaveQueue(true); }
             var name = item.Str("name");
             var title = item.Str("title");
+            if (result == "awaiting_staff")
+            {
+                _hub.Log.Add("music", $"Подтвердите в очереди Twitch · {name} · {title}");
+                return;
+            }
             if (!success)
             {
                 _hub.Log.Error($"Проверьте вручную на Twitch: {name}, {title}, {id}");
@@ -406,8 +422,17 @@ public sealed class Rewards
             var cur = music.Current;
             if (cur != null && music.Skip($"награда от {login}", login == cur.Login ? SkipBy.Requester : SkipBy.Reward))
             {
-                await Complete(rid, redId, true);
-                stats.Music(sk, "skip", "ok", login, name, cur.Title, cost);
+                if (AutoConfirm)
+                {
+                    await Complete(rid, redId, true);
+                    stats.Music(sk, "skip", "ok", login, name, cur.Title, cost);
+                }
+                else
+                {
+                    Schedule(new Track { Redemption=(rid,redId,cost), Pay="pending", Login=login,
+                        Requester=name, Title="Пропуск · "+cur.Title },true,false);
+                    stats.Music(sk, "skip", "ok", login, name, cur.Title, 0);
+                }
             }
             else
             {
@@ -423,6 +448,7 @@ public sealed class Rewards
         if (!_hub.YtDlp.Ready || _hub.YtDlp.Installing)
             await _hub.Twitch.SendChat($"@{name}, готовлю плеер к первому запуску — заказ будет обработан примерно через минуту");
         var (ok, text, track) = await music.Request(ev.Str("user_input"), name, login, 0, false, (rid, redId, cost), priority, tm);
+        if(!ok && (text.Contains("YouTube") || text.Contains("yt-dlp"))) _hub.Doctor.Failed(_hub,"Поиск",text);
         // Принятый заказ НЕ подтверждается сразу: покупка остаётся «ожидающей» и подтверждается, когда трек
         // отыграет 30 секунд (Music.ConfirmPay). Отклонённый — возвращается сразу, как раньше.
         if (!ok) Schedule(new Track { Redemption=(rid,redId,cost), Pay="pending", Login=login, Requester=name, Title=ev.Str("user_input") },false,true);

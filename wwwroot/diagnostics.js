@@ -136,6 +136,21 @@ async function healthRefresh(){
       b.onclick=async()=>{b.disabled=true;try{await api("/doctor",{action});toast("Запрос выполнен");}finally{b.disabled=false;healthRefresh()}};
       box.append(b);
     }
+    if(h.musicStats){
+      const m=h.musicStats;
+      for(const text of [
+        "yt-dlp · "+h.ytVersion+" · Яндекс Музыка · "+h.ymStatus,
+        "За сеанс · ошибки yt-dlp "+m.youtube+" · ошибки API Яндекса "+m.yandex,
+        "Повторы yt-dlp "+m.retries+" · успешно "+m.recovered+" · замены "+m.fallback+" · без совпадений "+m.misses,
+        m.last?"Последняя ошибка yt-dlp · "+safeMask(m.last):""
+      ].filter(Boolean)){
+        const row=document.createElement("div");row.textContent=text;box.append(row);
+      }
+      if(h.doctorHistory?.length){
+        const history=document.createElement("pre");history.textContent=h.doctorHistory.join("\n");box.append(history);
+      }
+      if(!h.probing)repair("sources","Проверить yt-dlp и Яндекс");
+    }
     if(h.reconnect)repair("twitch","Переподключить Twitch");
     if(h.checks.some(x=>x.status.startsWith("Ошибка")))repair("music","Повторить проверку");
   }catch{ $("health-errors").textContent=tr("Не удалось загрузить"); }
@@ -160,6 +175,7 @@ async function consentInfo(enabled){
   const check=$("analytics-channel"),listing=$("analytics-listing");
   try{
     const s=await api("/analytics-consent",enabled===undefined?undefined:{enabled,channel:enabled&&check.checked,community:enabled&&$("analytics-community").checked,listing:enabled&&listing.checked?listing.value:""});
+    $("passport-status").textContent=s.passportStatus||"";
     card.hidden=!s.origin;
     if(!s.origin)return;
     const key=JSON.stringify([s.origin,s.enabled,s.channel,s.ready,s.login,s.listed,s.community]);
@@ -182,4 +198,21 @@ async function consentInfo(enabled){
     $("analytics-no").onclick=()=>consentInfo(false);
   }catch{card.hidden=true}
   finally{consentBusy=false}
+}
+
+async function linkPassport(button){
+  button.disabled=true;
+  const output=$("passport-status");
+  output.textContent="Открываем браузер…";
+  try{
+    const response=await api("/passport-link",{});
+    output.textContent=response.status;
+    for(let i=0;i<60;i++){
+      await new Promise(resolve=>setTimeout(resolve,5000));
+      const info=await api("/analytics-consent");
+      output.textContent=info.passportStatus;
+      if(info.passportStatus.startsWith("Подключено"))return;
+    }
+  }catch(e){output.textContent=e.message||"Повторите подключение"}
+  finally{button.disabled=false}
 }

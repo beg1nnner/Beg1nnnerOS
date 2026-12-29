@@ -557,6 +557,7 @@ public sealed partial class Music
         }
         if (!ok)
         {
+            _hub.Doctor.Failed(_hub,"Плеер",err??"");
             _hub.Log.Error($"Плеер не смог открыть «{t.Title}»: файл повреждён или формат не поддерживается ({err})");
             Current = null;
             Wake();
@@ -594,6 +595,7 @@ public sealed partial class Music
             _downloads.Remove(t.Vid);
             if (Current != t) return null;   // пропущен во время загрузки — загрузка отменена, баллы уже обработаны
             var reason = Reason(e);
+            _hub.Doctor.Failed(_hub,t.Vid.StartsWith("ym:")?"Яндекс":reason.Contains("не полностью")?"Целостность":reason.Contains("звук")?"Формат":"Загрузка",reason);
             // YouTube не отдал трек — пробуем найти этот же трек в Яндекс Музыке
             var (path, ymWhy) = await YandexInstead(t, reason);
             if (path != null) return path;
@@ -693,12 +695,13 @@ public sealed partial class Music
         var orig = (t.Vid, t.Title, t.PageUrl, t.Source, t.Duration);
         try
         {
-            var y = await _hub.Yandex.Search(query);
-            // длительность должна быть похожей — иначе это скорее другой трек (ремикс, кавер)
-            if (t.Duration > 0 && y.Duration > 0 && Math.Abs(t.Duration - y.Duration) > Math.Max(25, t.Duration * 0.15))
+            var choices=await _hub.Yandex.Candidates(query);
+            var y=SourcePolicy.Match(choices,query,t.Artist,t.Duration);
+            if(y==null)
             {
-                _hub.Log.Add("skip", $"Яндекс Музыка: «{y.Title}» не похож по длительности на «{t.Title}» — не подменяю");
-                return (null, "нашёлся только другой вариант трека");
+                _hub.SourceStats.NoMatch++;
+                _hub.Log.Add("skip",$"Яндекс Музыка · проверено {choices.Count}, нет уверенного совпадения для «{Short(t.Title,80)}» ({t.Duration} с)");
+                return (null,"нет точного совпадения по названию, исполнителю и длительности");
             }
             if (Current != t) return (null, null);
             var oldTitle = t.Title;
@@ -706,6 +709,7 @@ public sealed partial class Music
             if (y.Duration > 0) t.Duration = y.Duration;
             Loading = true;
             var path = await GetAudio(t);
+            _hub.SourceStats.Fallback++;
             _hub.Log.Add("music", $"YouTube не отдал «{oldTitle}» ({reason}) — играет из Яндекс Музыки: {y.Title}");
             Notice($"YouTube не отдал «{Short(oldTitle, 50)}» ({reason}) — играет из Яндекс Музыки");
             return (path, null);
@@ -766,8 +770,10 @@ public sealed partial class Music
             var path=await download;
             await Task.Run(() => {
                 using var reader=new NAudio.Wave.MediaFoundationReader(path);
-                var buf=new byte[reader.WaveFormat.AverageBytesPerSecond / 2];
-                if (reader.Read(buf,0,buf.Length)==0) throw new IOException("Нет звука в файле");
+                int size=reader.WaveFormat.AverageBytesPerSecond/2;
+                var buf=System.Buffers.ArrayPool<byte>.Shared.Rent(size);
+                try { if(reader.Read(buf,0,size)==0) throw new IOException("Нет звука в файле"); }
+                finally { System.Buffers.ArrayPool<byte>.Shared.Return(buf); }
             });
             if (CurrentCheck()) Checks[t.Vid]="Готов";
         }
@@ -874,13 +880,56 @@ public sealed partial class Music
     }
 
     /// <summary>Если OBS закрыли посреди трека — через 4 с музыка продолжится в программе.</summary>
+    private readonly PlaybackWatch watch=new();
+    private void CheckProgress()
+    {
+        var t=Current;
+        var pos=Position;
+        if(!watch.Stalled(t,Player.Gen,_obsActive,Loading || IsPaused,pos,Environment.TickCount64)) return;
+        _hub.Log.Error("Позиция трека не менялась 15 секунд. Восстанавливаю воспроизведение.");
+        _hub.Doctor.Failed(_hub,"Плеер","зависание");
+        if(_obsActive){MoveToApp("позиция в OBS не меняется");return;}
+        if(ResumeAfterDeviceError("позиция не меняется",pos,false))return;
+        Player.Stop();
+        if(t.Pay=="pending"){
+            if(pos<PaySeconds)RefundPay(t,"плеер завис");else ConfirmPay(t);
+        }
+        Current=null;
+        Notice("Не удалось восстановить звук. Перехожу к следующему треку.");
+        Wake();
+    }
+
+    private long nextTrim;
+    private void TrimCaches()
+    {
+        if(Environment.TickCount64<nextTrim)return;
+        nextTrim=Environment.TickCount64+60000;
+        foreach(var k in _infoCache.Where(x=>ActionLog.Now-x.Value.Ts>=21600).Select(x=>x.Key).ToArray())
+            _infoCache.Remove(k);
+        if(_obsFailed.Count>256)_obsFailed.Clear();
+        var keep=Queue.Select(x=>x.Vid).ToHashSet();
+        if(Current!=null)keep.Add(Current.Vid);
+        foreach(var k in _downloads.Where(x=>x.Value.IsCompleted && !keep.Contains(x.Key)).Select(x=>x.Key).ToArray())
+            _downloads.Remove(k);
+        foreach(var cache in new[]{_loud,_loudPartial}){
+            int excess=cache.Count-(cache==_loud?2000:128);
+            if(excess>0)foreach(var k in cache.Keys.Where(k=>!keep.Contains(k)).Take(excess))
+                cache.TryRemove(k,out _);
+        }
+    }
+
     private async Task ObsWatch()
     {
         while (!_hub.Health.Token.IsCancellationRequested)
         {
             await Task.Delay(1000);
-            if (_obsActive && !ObsConnected) MoveToApp("OBS-плеер не отвечает");
-            SaveLoudness();
+            if(_hub.Health.Token.IsCancellationRequested)return;
+            try {
+                if (_obsActive && !ObsConnected) MoveToApp("OBS-плеер не отвечает");
+                CheckProgress();
+                TrimCaches();
+                SaveLoudness();
+            } catch(Exception e){_hub.Log.Error("Контроль плеера · "+e.Message);}
         }
     }
 
@@ -1289,6 +1338,7 @@ public sealed partial class Music
             liked_count = LikedItems.Count,
             restored = ActionLog.Now - RestoredAt < 60 ? RestoredInfo : "",
             obs_connected = ObsConnected,
+            auto_confirm = Cfg.Bool("auto_confirm",true),
             pay = cur?.Pay ?? "",
             avg_start = AvgStart() is var a && a.Count > 0 ? new { sec = a.Avg, count = a.Count } : null,
             bench = BenchState(),

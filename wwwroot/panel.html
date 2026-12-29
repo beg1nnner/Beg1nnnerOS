@@ -171,7 +171,8 @@
         <tr><td>Пропустить трек</td><td><input data-s="music.rewards.skip.title" maxlength="45"></td><td><input type="number" min="1" data-s="music.rewards.skip.cost"></td><td><input type="checkbox" data-s="music.rewards.skip.enabled"></td></tr>
       </tbody></table>
       <div class="muted small u-mt-2">Приоритетный заказ не обрывает текущий трек. Неподходящий заказ отклоняется, баллы возвращаются через Twitch.</div>
-      <div class="muted small u-mt-2">Баллы списываются, когда трек отыграл 30 секунд. До этого принятые заказы видны на Twitch в «Очереди запросов наград» как ожидающие — это нормально, программа закрывает их сама: подтверждает сыгранные и возвращает баллы, если трек не загрузился, его убрали из очереди, зритель отменил заказ или трек заблокировали.</div>
+      <label class="switch u-mt-3"><input type="checkbox" data-s="music.auto_confirm"> Автоматически подтверждать музыкальные награды в Twitch</label>
+      <div class="muted small u-mt-2">Выключите, чтобы вручную подтверждать заказы, треки вне очереди и пропуски в очереди наград Twitch. Возвраты за отклонённые заказы останутся автоматическими.</div>
       <label class="switch u-mt-3"><input type="checkbox" data-s="music.refund_early_skip"> Возвращать баллы, если стример или модератор пропустил трек в первые 30 секунд</label>
     </div>
     <div class="card">
@@ -188,6 +189,8 @@
         <span class="small muted u-mt-4">Для Яндекс Музыки сохраните токен в «Настройках».</span>
         <button class="sm u-mt-4" onclick="ytCheck('yt-check')">Проверить связь с YouTube</button>
       </div>
+      <label class="switch"><input type="checkbox" data-s="music.doctor_share"> Отправлять статистику сбоев музыки на stats.beg1nnner.ru</label>
+      <div class="small muted">Только этап ошибки, версия и случайный ID сеанса. Без имён, названий и ссылок.</div>
       <div id="yt-check" class="hidden u-m-n1-0-4"></div>
       <div class="row u-mb-3 u-ai-fend">
         <label class="f u-w-170px"><span>Кэш музыки, МБ (0 — хранить сутки)</span><input type="number" min="0" max="100000" step="256" data-s="music.cache_mb"></label>
@@ -770,6 +773,7 @@
     </div>
     <div class="card">
       <label class="switch u-mb-2"><input type="checkbox" data-s="ui.recap_auto"> Stream Recap · сохранять PNG после эфира</label>
+      <label class="switch u-mb-2"><input type="checkbox" data-s="ui.passport_web"> Разрешить зрителям получать свои паспорта на сайте</label><div class="row"><button type="button" class="sm" onclick="linkPassport(this)">Подключить паспорта</button><span id="passport-status" role="status"></span></div>
       <label class="switch u-mb-2"><input type="checkbox" data-s="ui.passport_chat"> Показывать карточку в OBS по команде !паспорт</label>
       <div id="analytics-card" hidden>
         <h3>Добровольная статистика</h3>

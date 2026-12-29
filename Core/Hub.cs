@@ -38,6 +38,8 @@ public sealed class Hub
     public readonly Translator Translator;
     public readonly DonationAlerts Donations;
     public readonly YtDlp YtDlp;
+    internal readonly DoctorLog Doctor = new();
+    internal readonly SourceCounters SourceStats = new();
     public readonly ChatOverlay ChatOverlay;
     public readonly ProHub Pro;
     public readonly Updater Updater;
@@ -151,7 +153,8 @@ public sealed class Hub
 
     private object _card;
     private string _avatar="";
-    private readonly Dictionary<string,(string url,double expires)> _avatars=new();
+    private sealed record ViewerProfile(string Avatar, long? Created, long? Followed, double Expires);
+    private readonly Dictionary<string,ViewerProfile> _profiles=new();
     internal static string AvatarUrl(JsonNode user,string login)
     {
         if(user==null || !string.Equals(user.Str("login"),login,StringComparison.OrdinalIgnoreCase)) return "";
@@ -161,38 +164,73 @@ public sealed class Hub
         return url.AbsoluteUri;
     }
 
-    private async Task LoadAvatar(string login,object owner)
+    private static long? TwitchTimestamp(string raw) =>
+        DateTimeOffset.TryParse(raw,out var date) ? date.ToUnixTimeSeconds() : null;
+
+    private async Task<ViewerProfile> GetViewerProfile(string login)
     {
-        try {
+        if (SafeMode || !Twitch.Streamer.Ready) return null;
+        var channel=Twitch.BroadcasterId;
+        var cacheKey=channel+":"+login;
+        if (_profiles.TryGetValue(cacheKey,out var cached) && cached.Expires>ActionLog.Now)
+            return cached;
+        try
+        {
             var result=await Twitch.Api(HttpMethod.Get,"/users",new(){["login"]=login});
-            if(result?["data"] is not JsonArray users || users.Count==0) return;
-            var url=AvatarUrl(users[0],login);
-            if(url=="") return;
-            if(_avatars.Count>=256) _avatars.Remove(_avatars.MinBy(x=>x.Value.expires).Key);
-            _avatars[login]=(url,ActionLog.Now+900);
-            if(ReferenceEquals(_card,owner) && CardActive) _avatar=url;
-        } catch(Exception e) {
-            Log.Add("skip","Аватар Twitch недоступен ("+e.GetType().Name+"). Показываю инициал.");
+            if (result?["data"] is not JsonArray users || users.Count==0) return null;
+            var user=users[0];
+            if (!string.Equals(user.Str("login"),login,StringComparison.OrdinalIgnoreCase) ||
+                Twitch.BroadcasterId!=channel) return null;
+            long? followed=null;
+            var userId=user.Str("id");
+            if (userId!="" && userId!=channel && Twitch.Streamer.Scopes.Contains("moderator:read:followers"))
+            {
+                try { followed=TwitchTimestamp(await Twitch.GetFollowedAt(userId)); }
+                catch (Exception e) { Log.Add("skip","Дата фоллоу недоступна · "+e.GetType().Name); }
+            }
+            if (channel!=Twitch.BroadcasterId) return null;
+            var profile=new ViewerProfile(AvatarUrl(user,login),TwitchTimestamp(user.Str("created_at")),
+                followed,ActionLog.Now+120);
+            if (_profiles.Count>=256) _profiles.Remove(_profiles.MinBy(x=>x.Value.Expires).Key);
+            _profiles[cacheKey]=profile;
+            return profile;
         }
+        catch(Exception e)
+        {
+            Log.Add("skip","Профиль Twitch недоступен · "+e.GetType().Name);
+            return null;
+        }
+    }
+
+    public async Task<Stats.ViewerCard> ViewerPassport(string login)
+    {
+        var card=Stats.Passport(login);
+        if (card==null) return null;
+        var profile=await GetViewerProfile(card.login);
+        return card with {created=profile?.Created,followed=profile?.Followed};
     }
 
     private double _cardUntil;
     public void ShowCard(Stats.ViewerCard p)
     {
         Analytics.Count(Metric.Passport);
-        _card=new {p.login,p.messages,p.streams,p.orders,p.streak,p.badges,p.artist,p.first,p.tier,p.rarity};
+        _card=new {p.login,p.messages,p.streams,p.orders,p.points,p.badges,p.artist,p.first,p.tier,p.rarity};
         _cardUntil=ActionLog.Now+12;
         _avatar="";
-        if(_avatars.TryGetValue(p.login,out var cached) && cached.expires>ActionLog.Now)
-            _avatar=cached.url;
-        else if(Twitch.Streamer.Ready && !SafeMode) {
-            var owner=_card;
-            Loop.Start(()=>LoadAvatar(p.login,owner));
-        }
+        _displayProfile=null;
+        var owner=_card;
+        Loop.Start(async ()=>{
+            var profile=await GetViewerProfile(p.login);
+            if (ReferenceEquals(_card,owner) && CardActive) {
+                _avatar=profile?.Avatar??"";
+                _displayProfile=profile;
+            }
+        });
     }
+    private ViewerProfile _displayProfile;
     public void HideCard() => _card=null;
     public bool CardActive => _card!=null && ActionLog.Now<_cardUntil;
-    public object CardState() => new {card=CardActive?_card:null,avatar=CardActive?_avatar:"",until=_cardUntil,
+    public object CardState() => new {card=CardActive?_card:null,avatar=CardActive?_avatar:"",accountCreated=CardActive?_displayProfile?.Created:null,followed=CardActive?_displayProfile?.Followed:null,until=_cardUntil,
         remaining=Math.Max(0,_cardUntil-ActionLog.Now)};
 
     public void FinishStream(string id)

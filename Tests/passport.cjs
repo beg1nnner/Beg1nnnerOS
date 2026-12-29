@@ -6,12 +6,12 @@ const node=k=>nodes[k]??={...mock(),classList:{toggle:(k,v)=>v?classes.add(k):cl
 let expire;
 const ctx={document:{querySelector:node,querySelectorAll:()=>counts,createElement:mock},clearTimeout(){},setTimeout:f=>expire=f};
 vm.runInNewContext(html.match(/<script>([\s\S]*?)<\/script>/)[1].replace(/poll\(\);\s*$/,""),ctx);
-ctx.render({card:{login:"viewer",messages:9,streams:4,orders:3,streak:1,badges:["OK"],artist:"<test>"},until:12,remaining:12});
+ctx.render({card:{login:"viewer",messages:9,streams:4,orders:3,points:150,badges:["OK"],artist:"<test>"},until:12,remaining:12});
 assert(classes.has("on"));assert.equal(node("h1").textContent,"@viewer");assert.equal(counts[3].textContent,"3");
 expire();assert(!classes.has("on"));
 ctx.render({card:null});assert(!classes.has("on"));
 console.log("Passport display and expiry PASS");
-const full={login:"other",messages:100,streams:25,orders:10,streak:3,badges:["Ветеран канала"],tier:4,rarity:"Легендарная"};
+const full={login:"other",messages:500,streams:25,orders:10,points:1200,badges:["Ветеран канала"],tier:4,rarity:"Легендарная"};
 ctx.render({card:full,until:30,remaining:12});
 const timeout=expire;
 ctx.render({card:full,until:30,remaining:10,avatar:"https://static-cdn.jtvnw.net/demo.png"});
